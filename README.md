@@ -67,9 +67,9 @@ npm install
 > Sharp, one of the dependencies that's essential for opening image files and performing inference, ships platform-specific native binaries (see [this GitHub Issue](https://github.com/lovell/sharp/issues/4001) and their [documentation](https://sharp.pixelplumbing.com/install#aws-lambda)). `npm install` only installs binaries for your local machine, but Lambda needs `@img/sharp-linux-x64` and `@img/sharp-libvips-linux-x64`, and npm can't install both platforms at once. Always deploy via `npm run deploy-dev` / `npm run deploy-prod` (not `sls deploy` directly): these wrap the deploy in `scripts/with-lambda-sharp.sh`, which temporarily swaps in the Linux binaries, fails if they're missing, and restores your local binaries afterwards. Use `npm run package-dev` to inspect the package without deploying.
 
 ### Deploying a New Animl-API Stack
+
 Animl-api serves as a crucial component of the Animl stack as a whole,
 but if you wish to read more about deploying the entire Animl stack, please read more [here](./documentation/NewStack.md).
-
 
 #### Deploying and Updating an existing Animl-API
 
@@ -119,16 +119,16 @@ As of version 3.0.0, this repo is written in TypeScript. There are a few things 
 
 1. Types for DB records are generated using Mongoose's `inferSchemaType` utility and exported from their respective schema definition files. e.g.:
 
-    ```javascript
-    // From src/api/db/schemas/Image.ts
-    export type ImageSchema = mongoose.InferSchemaType<typeof ImageSchema>;
-    ```
+   ```javascript
+   // From src/api/db/schemas/Image.ts
+   export type ImageSchema = mongoose.InferSchemaType<typeof ImageSchema>;
+   ```
 
 2. We generate types for inputs and outputs to/from the GraphQL layer using `graphql-codegen`, which generates types from our GraphQL `type-defs`. However, if you change any of the GraphQL `type-defs`, you'll need to re-run the codegen manually by running:
 
-    ```bash
-    npm run codegen
-    ```
+   ```bash
+   npm run codegen
+   ```
 
 The generated types can be found in `src/@types/graphql.ts`
 
