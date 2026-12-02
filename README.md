@@ -99,7 +99,7 @@ npm run seed-db-prod
 
 ### GraphQL operation allowlist
 
-Requests to `/external` (and `/`) are checked against an allowlist of the GraphQL operations the frontend actually sends. `animl-frontend` deploys upload the manifest to the `animl-operation-allowlist-[stage]` bucket, so deploy animl-api first when standing up a new stack. The `src/api/plugins/operationAllowlist.ts` plugin enforces it, and `/internal` is exempt. The mode is set by the `operationAllowlistMode` param in `serverless.yml`:
+Requests to `/external` are checked against an allowlist of the GraphQL operations the frontend actually sends. `animl-frontend` deploys upload the manifest to the `animl-operation-allowlist-[stage]` bucket, so deploy animl-api first when standing up a new stack. The `src/api/plugins/operationAllowlist.ts` plugin enforces it, and `/internal` is exempt. The mode is set by the `operationAllowlistMode` param in `serverless.yml`:
 
 - `off`: no checks
 - `log`: unknown operations are allowed but logged as `operation_not_allowlisted`
