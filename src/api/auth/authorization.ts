@@ -1,16 +1,28 @@
-import jwt from 'jwt-simple';
+import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import { Config } from '../../config/config.js';
 import { type APIGatewayProxyEvent } from 'aws-lambda';
 
 const BEARER_TOKEN_PATTERN = /^Bearer [-_=.0-9a-zA-Z]+$/i;
 
+type IdTokenVerifier = { verify(token: string): Promise<Record<string, any>> };
+const verifiers = new Map<string, IdTokenVerifier>();
+
+// Cached per container so the user pool's JWKS is only fetched once
+export function getIdTokenVerifier(userPoolId: string): IdTokenVerifier {
+  let verifier = verifiers.get(userPoolId);
+  if (!verifier) {
+    verifier = CognitoJwtVerifier.create({ userPoolId, tokenUse: 'id', clientId: null });
+    verifiers.set(userPoolId, verifier);
+  }
+  return verifier;
+}
+
 async function getUserInfo(req: APIGatewayProxyEvent, config: Config): Promise<User | null> {
   const token = req.headers.Authorization || req.headers.authorization;
-  const api_key = req.headers['x-api-key'];
 
-  // if x-api-key header is present, call was to /internal path
-  // and was made by an internal lambda
-  if (api_key === config['APIKEY']) {
+  // The API key is only valid on /internal, where API Gateway also requires it
+  if (req.resource === '/internal') {
+    if (req.headers['x-api-key'] !== config['APIKEY']) return null;
     return {
       aud: 'internal',
       is_superuser: true,
@@ -21,13 +33,16 @@ async function getUserInfo(req: APIGatewayProxyEvent, config: Config): Promise<U
     return null;
   }
 
-  // else, call was made to /external (from the UI),
-  // so decode the user's access token
-  const user = jwt.decode(
-    token.substring('Bearer '.length), // Everything after the Bearer prefix
-    '', // Secret doesn't matter since the APIG verifies
-    true, // API Gateway handles verification, so we don't
-  );
+  // Verify here too rather than trusting that every route has an API Gateway authorizer
+  let user: Record<string, any>;
+  try {
+    user = await getIdTokenVerifier(config['/APPLICATION/COGNITO/USERPOOLID']).verify(
+      token.substring('Bearer '.length),
+    );
+  } catch (err) {
+    console.warn('JWT verification failed:', err instanceof Error ? err.message : err);
+    return null;
+  }
 
   // add selected project info to user
   const selectedProject = req.headers['x-selected-project'] || '';
@@ -55,7 +70,7 @@ async function getUserInfo(req: APIGatewayProxyEvent, config: Config): Promise<U
     user['curr_project_roles'] = projects[selectedProject] ? projects[selectedProject].roles : [];
   }
 
-  return user;
+  return user as User;
 }
 
 export interface User {

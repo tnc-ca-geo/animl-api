@@ -136,10 +136,6 @@ functions:
       OPERATION_ALLOWLIST_BUCKET: !Ref S3BucketOperationAllowlist
     events:
       - http:
-          path: /
-          method: post
-          cors: true
-      - http:
           path: /internal
           method: post
           cors: true
