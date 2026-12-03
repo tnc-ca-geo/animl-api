@@ -15,7 +15,6 @@ these Core services in a certain order to ensure everything is working properly:
 6. animl-frontend
 7. animl-ml
 
-
 > [!IMPORTANT] The entire stack also requires the deployment stage name to be the same across the different
 services and within the same AWS account, and we recommend using `dev` for testing purposes
 as there are prebuilt commands in place to help with the deployment process. If you wish to change the
@@ -110,6 +109,11 @@ If you do not need a custom URL, this can be done by editting the
 [serverless.yml](https://github.com/tnc-ca-geo/animl-frontend/blob/main/serverless.yml)
 by commenting out the `Aliases` and `ViewerCertificate` parameters.
 
+
+## Deployment Steps Animl Ingestion API
+
+The [Animl Ingestion API](https://github.com/tnc-ca-geo/animl-ingest-api) allows wireless
+cameras to automatically upload images into Animl. More documentations coming soon...
 
 ## Deployment Steps for ML Services
 

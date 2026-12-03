@@ -15,7 +15,6 @@ organizations using camera traps to:
   automated assisted-labeling pipelines
 - Offer frontend web application to view images, review ML-assisted labels,
   perform manual labeling
-- Offer an API for advanced querying and analysis of camera trap data
 - Offer tools for exporting ML model training data
 
 This repository contains an AWS Lambda-based, GraphQl API for storing and
