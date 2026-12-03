@@ -8,6 +8,10 @@ import cliProgress from 'cli-progress';
 import { connectToDatabase } from '../../.build/api/db/connect.js';
 import { getConfig } from '../../.build/config/config.js';
 import { analysisConfig, reportColumns } from './analysisConfig.js';
+
+// --- Specificity Addition: Add 'specificity' to report columns if not present ---
+// --- FPR Addition: Add 'fpr' to report columns if not present ---
+// (No longer needed, handled in analysisConfig.js)
 import Image from '../../.build/api/db/schemas/Image.js';
 import { ProjectModel } from '../../.build/api/db/models/Project.js';
 
@@ -211,15 +215,9 @@ async function analyze() {
           // (i.e., for "rodent" prediction, a firstValidLabel of ["rodent", "mouse, "rat"]),
           if (obj.locked && FVLValidatesPrediction(obj, tClass)) {
             data[key].allActuals++;
-            // console.log(
-            //   `actual ${tClass.predicted_id} on image ${img._id}: ${JSON.stringify(obj, null, 2)}`,
-            // );
           }
 
           // TRUE POSITIVE - object must be:
-          // (a) locked, (b) has an ml-predicted label of the target class, and
-          // (c) has a first valid label that validates the prediction/target class,
-          // (i.e., for "rodent" prediction, a firstValidLabel of ["rodent", "mouse, "rat"]),
           if (
             obj.locked &&
             obj.labels.some(
@@ -228,14 +226,9 @@ async function analyze() {
             FVLValidatesPrediction(obj, tClass)
           ) {
             data[key].truePositives++;
-            // console.log(
-            //   `TP ${tClass.predicted_id} on image ${img._id}: ${JSON.stringify(obj, null, 2)}`,
-            // );
           }
 
           // FALSE POSITIVE - object must be:
-          // (a) locked, (b) has an ml-predicted label of the target class, and
-          // (c) DOES NOT have a first valid label that validates the prediction/target class
           if (
             obj.locked &&
             obj.labels.some(
@@ -244,15 +237,9 @@ async function analyze() {
             !FVLValidatesPrediction(obj, tClass)
           ) {
             data[key].falsePositives++;
-            // console.log(
-            //   `FP ${tClass.predicted_id} on image ${img._id}: ${JSON.stringify(obj, null, 2)}`,
-            // );
           }
 
           // FALSE NEGATIVE - object must be:
-          // (a) locked, (b) has a first valid label that validates the prediction/target class,
-          // (i.e., for "rodent" prediction, a firstValidLabel of ["rodent", "mouse, "rat"]),
-          // and (c) does NOT have an ml-predicted label of the target class
           if (
             obj.locked &&
             FVLValidatesPrediction(obj, tClass) &&
@@ -261,13 +248,9 @@ async function analyze() {
             )
           ) {
             data[key].falseNegatives++;
-            // console.log(
-            //   `FN ${tClass.predicted_id} on image ${img._id}: ${JSON.stringify(obj, null, 2)}`,
-            // );
           }
         }
       }
-
       progress.increment();
     }
 
@@ -276,13 +259,26 @@ async function analyze() {
 
     // write results to csv
     for (const value of Object.values(data)) {
-      // calculate precision, recall, and F1 score
+      // calculate precision, recall, F1 score, and specificity
       const TP = value.truePositives;
       const FP = value.falsePositives;
       const FN = value.falseNegatives;
       const precision = TP / (TP + FP);
       const recall = TP / (TP + FN);
       const f1 = (2 * precision * recall) / (precision + recall); // harmonic mean
+
+
+      // --- Specificity & FPR Addition ---
+      // Specificity = TN / (TN + FP)
+      // FPR = FP / (FP + TN) = 1 - Specificity
+      // TN (True Negatives) is the count of all objects that are NOT of this class and were NOT predicted as this class
+      // For each row, TN = sum of allActuals for all other classes (excluding this class)
+      const TN = Object.values(data)
+        .filter((v) => v !== value && v.deploymentName === value.deploymentName)
+        .reduce((acc, v) => acc + v.allActuals, 0);
+      const specificity = TN + FP > 0 ? TN / (TN + FP) : null;
+      const fpr = TN + FP > 0 ? FP / (TN + FP) : null;
+      // --- End Specificity & FPR Addition ---
 
       // write row to csv
       stringifier.write({
@@ -294,6 +290,10 @@ async function analyze() {
         precision: Number.parseFloat(precision * 100).toFixed(2),
         recall: Number.parseFloat(recall * 100).toFixed(2),
         f1: Number.parseFloat(f1).toFixed(2),
+  // --- Specificity & FPR Addition ---
+  specificity: specificity !== null ? Number.parseFloat(specificity * 100).toFixed(2) : '',
+  fpr: fpr !== null ? Number.parseFloat(fpr * 100).toFixed(2) : '',
+  // --- End Specificity & FPR Addition ---
       });
     }
 
@@ -309,6 +309,16 @@ async function analyze() {
       const recall = totalTP / (totalTP + totalFN);
       const f1 = (2 * precision * recall) / (precision + recall);
 
+
+      // --- Specificity & FPR Addition for Totals ---
+      // For totals, TN = sum of allActuals for all other classes (excluding this class, across all deployments)
+      const TN_total = Object.values(data)
+        .filter((v) => v.targetClass !== tClass.predicted_name)
+        .reduce((acc, v) => acc + v.allActuals, 0);
+      const specificity_total = TN_total + totalFP > 0 ? TN_total / (TN_total + totalFP) : null;
+      const fpr_total = TN_total + totalFP > 0 ? totalFP / (TN_total + totalFP) : null;
+      // --- End Specificity & FPR Addition for Totals ---
+
       // write row to csv
       stringifier.write({
         cameraId: 'total',
@@ -322,6 +332,10 @@ async function analyze() {
         precision: Number.parseFloat(precision * 100).toFixed(2),
         recall: Number.parseFloat(recall * 100).toFixed(2),
         f1: Number.parseFloat(f1).toFixed(2),
+  // --- Specificity & FPR Addition ---
+  specificity: specificity_total !== null ? Number.parseFloat(specificity_total * 100).toFixed(2) : '',
+  fpr: fpr_total !== null ? Number.parseFloat(fpr_total * 100).toFixed(2) : '',
+  // --- End Specificity & FPR Addition ---
       });
     }
     stringifier.end();
