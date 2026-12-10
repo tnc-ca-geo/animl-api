@@ -11,6 +11,10 @@ custom:
   serverlessPluginTypescript:
     tsConfigFileLocation: './tsconfig.json'
 
+# Serverless Dashboard monitoring/observability (v3). Must be a literal:
+dashboard:
+  disableMonitoring: true
+
 params:
   default:
     # off | log | enforce

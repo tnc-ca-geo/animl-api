@@ -8,6 +8,7 @@
         "start": "npm run build && AWS_PROFILE=animl serverless offline --noAuth",
         "build": "rm -rf .build && tsc",
         "deploy-dev": "bash scripts/with-lambda-sharp.sh sls deploy --stage dev",
+        "deploy-staging": "bash scripts/with-lambda-sharp.sh sls deploy --stage staging",
         "deploy-prod": "bash scripts/with-lambda-sharp.sh sls deploy --stage prod",
         "package-dev": "bash scripts/with-lambda-sharp.sh sls package --stage dev",
         "seed-db": "tsc && AWS_PROFILE=animl REGION=us-west-2 node ./src/scripts/seedDb.js",
