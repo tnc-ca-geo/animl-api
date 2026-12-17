@@ -189,7 +189,7 @@ functions:
               - Arn
           batchSize: 1
           functionResponseType: ReportBatchItemFailures
-    memorySize: 3008
+    memorySize: 2048
     timeout: 900
 
   tasksweeper:

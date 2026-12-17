@@ -1,5 +1,6 @@
 import stream from 'node:stream/promises';
-import { PassThrough } from 'node:stream';
+import os from 'node:os';
+import { PassThrough, type TransformCallback } from 'node:stream';
 import { Upload } from '@aws-sdk/lib-storage';
 import S3 from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -7,7 +8,7 @@ import { InternalServerError } from '../api/errors.js';
 import { type Transformer, transform } from 'stream-transform';
 import { stringify } from 'csv-stringify';
 import { DateTime } from 'luxon';
-import { idMatch, buildPipeline } from '../api/db/models/utils.js';
+import { buildPipeline } from '../api/db/models/utils.js';
 import { ProjectModel } from '../api/db/models/Project.js';
 import Image, { type ImageSchema } from '../api/db/schemas/Image.js';
 import { type Config } from '../config/config.js';
@@ -43,6 +44,12 @@ export class AnnotationsExport {
   project?: HydratedDocument<ProjectSchema>;
   categories?: string[];
   labelMap?: Map<string, any>;
+  // Built once in init() so per-image work avoids scanning the hydrated project document
+  deploymentLookup?: Map<string, DeploymentSchema>;
+  projectTags?: { id: string; name: string }[];
+  rowTemplate?: Record<string, null>;
+  // Categories that share a name with a base CSV field; they overwrite that field (see flattenImgTransform)
+  collidingCategories?: string[];
 
   constructor(
     {
@@ -66,6 +73,21 @@ export class AnnotationsExport {
   ) {
     this.config = config;
     this.s3 = new S3.S3Client({ region: process.env.AWS_DEFAULT_REGION });
+    // Time each part that @aws-sdk/lib-storage uploads, from request start to response
+    this.s3.middlewareStack.add(
+      (next, context) => async (args) => {
+        if (context.commandName !== 'UploadPartCommand') return next(args);
+        const input = args.input as { Key?: string; PartNumber?: number };
+        const label = `s3 upload ${input.Key} part ${input.PartNumber}`;
+        console.time(label);
+        try {
+          return await next(args);
+        } finally {
+          console.timeEnd(label);
+        }
+      },
+      { step: 'initialize', name: 'timeUploadPart' },
+    );
     this.user = { is_superuser: true } as User;
     this.projectId = projectId;
     this.documentId = documentId;
@@ -84,8 +106,34 @@ export class AnnotationsExport {
     this.notReviewedCount = 0;
   }
 
+  // Fixed amount of export-like CPU work (string building, dates, JSON); lower ms = faster core.
+  // Distinguishes slow hosts from throttling when two containers report the same CPU model.
+  cpuBenchmark(): number {
+    const start = performance.now();
+    let checksum = 0;
+    for (let i = 0; i < 50000; i++) {
+      const row = { id: `img:${i}`, n: i, date: new Date(1700000000000 + i * 1000).toISOString() };
+      checksum += JSON.stringify(row).length;
+    }
+    const ms = performance.now() - start;
+    // use the checksum so the loop can't be optimized away
+    return checksum > 0 ? Number(ms.toFixed(1)) : -1;
+  }
+
   async init() {
     console.log('initializing Export');
+    // Logged to correlate export throughput with the Lambda host's hardware
+    const cpus = os.cpus();
+    console.log(
+      `${this.documentId} host cpu: ${JSON.stringify({
+        model: cpus[0]?.model,
+        speedMHz: cpus[0]?.speed,
+        count: cpus.length,
+        arch: process.arch,
+        node: process.version,
+        benchmarkMs: this.cpuBenchmark(),
+      })}`,
+    );
     try {
       const sanitizedFilters = this.sanitizeFilters();
       const pipeline = buildPipeline(sanitizedFilters, this.projectId);
@@ -95,31 +143,72 @@ export class AnnotationsExport {
       let reviewedPipeline = pipeline.map((stage) => ({ ...stage }));
       reviewedPipeline.push({ $match: { reviewed: true } });
 
+      console.time(`${this.documentId} count not reviewed`);
       this.notReviewedCount = await this.getCount(notReviewedPipeline);
+      console.timeEnd(`${this.documentId} count not reviewed`);
+      console.time(`${this.documentId} count reviewed`);
       this.reviewedCount = await this.getCount(reviewedPipeline);
+      console.timeEnd(`${this.documentId} count reviewed`);
 
       if (this.onlyIncludeReviewed) {
         sanitizedFilters.reviewed = true;
       }
 
       this.pipeline = buildPipeline(sanitizedFilters, this.projectId);
+      console.time(`${this.documentId} count exported`);
       this.imageCount = await this.getCount(this.pipeline);
+      console.timeEnd(`${this.documentId} count exported`);
 
       const [project] = await ProjectModel.getProjects(
         { _ids: [this.projectId] },
         { user: this.user },
       );
       this.project = project;
-      this.categories = project.labels.map((l) => {
-        return l.name;
-      });
-      this.labelMap = new Map();
-      for (const l of project.labels) this.labelMap.set(l._id, l);
+      this.buildLookups(project);
     } catch (err) {
       throw new InternalServerError(
         'Error initializing the export class: ' + (err as Error).message,
       );
     }
+  }
+
+  buildLookups(project: HydratedDocument<ProjectSchema>) {
+    // Reading fields off a plain object is much cheaper than off a hydrated Mongoose document
+    const plain = project.toObject();
+    this.categories = plain.labels.map((l) => l.name);
+    this.labelMap = new Map();
+    for (const l of plain.labels) this.labelMap.set(l._id, l);
+
+    this.deploymentLookup = new Map();
+    for (const cc of plain.cameraConfigs) {
+      for (const dep of cc.deployments) {
+        this.deploymentLookup.set(`${cc._id}:${dep._id}`, dep);
+      }
+    }
+
+    this.projectTags = (plain.tags ?? []).map((t) => ({ id: t._id.toString(), name: t.name }));
+
+    const baseColumns: string[] = this.config.CSV_EXPORT_COLUMNS;
+    this.rowTemplate = Object.fromEntries(
+      baseColumns.concat(this.categories).map((col) => [col, null]),
+    );
+    this.collidingCategories = this.categories.filter((cat) => baseColumns.includes(cat));
+  }
+
+  // Times each 10k-image block of a streamed export so per-block throughput shows up in the logs
+  createBlockTimer() {
+    let label: string | null = null;
+    return {
+      start: (from: number) => {
+        if (label) console.timeEnd(label);
+        label = `${this.documentId} images ${from}-${from + 10000}`;
+        console.time(label);
+      },
+      end: () => {
+        if (label) console.timeEnd(label);
+        label = null;
+      },
+    };
   }
 
   async getCount(pipeline: PipelineStage[]): Promise<number> {
@@ -144,9 +233,22 @@ export class AnnotationsExport {
       const flattenImg = this.flattenImgTransform();
       const columns = this.config.CSV_EXPORT_COLUMNS.concat(this.categories!);
       const createRow = stringify({ header: true, columns });
+      // csv-stringify calls back synchronously, so this times only the stringify work for the row
+      let rowCount = 0;
+      const stringifyRow = createRow._transform.bind(createRow);
+      createRow._transform = (chunk: any, encoding: BufferEncoding, callback: TransformCallback) => {
+        if (rowCount++ % 10000 !== 0) return stringifyRow(chunk, encoding, callback);
+        const label = `${this.documentId} createRow image ${rowCount - 1}`;
+        console.time(label);
+        stringifyRow(chunk, encoding, (...args) => {
+          console.timeEnd(label);
+          callback(...args);
+        });
+      };
       const { streamToS3, promise } = this.streamToS3(this.filename);
 
       // log memory usage every 10k images (just for testing)
+      const blockTimer = this.createBlockTimer();
       const logMemoryUsage = transform((data) => {
         const { finished } = logMemoryUsage.state;
         if (finished === 1 || finished % 10000 === 0) {
@@ -156,6 +258,7 @@ export class AnnotationsExport {
             )}`,
           );
         }
+        if (finished % 10000 === 0) blockTimer.start(finished);
         return data;
       });
 
@@ -163,10 +266,15 @@ export class AnnotationsExport {
       const cursor = Image.aggregate(this.pipeline).cursor();
 
       // pipe together aggregation cursor, transform and write streams
+      console.time(`${this.documentId} stream pipeline`);
       await stream.pipeline(cursor, flattenImg, createRow, logMemoryUsage, streamToS3);
+      blockTimer.end();
+      console.timeEnd(`${this.documentId} stream pipeline`);
 
       // wait for upload complete
+      console.time(`${this.documentId} upload finalize`);
       await promise;
+      console.timeEnd(`${this.documentId} upload finalize`);
       console.log('upload complete');
       console.timeEnd('CSV export time');
     } catch (err) {
@@ -174,7 +282,9 @@ export class AnnotationsExport {
     }
 
     // get presigned url for new S3 object (expires in one hour)
+    console.time(`${this.documentId} presigned url`);
     this.presignedURL = await this.getPresignedURL();
+    console.timeEnd(`${this.documentId} presigned url`);
 
     return {
       url: this.presignedURL,
@@ -226,7 +336,9 @@ export class AnnotationsExport {
     }
 
     // get presigned url for new S3 object (expires in one hour)
+    console.time(`${this.documentId} presigned url`);
     this.presignedURL = await this.getPresignedURL();
+    console.timeEnd(`${this.documentId} presigned url`);
 
     return {
       url: this.presignedURL,
@@ -258,6 +370,9 @@ export class AnnotationsExport {
     annotationsUpload.streamToS3.write('], "annotations": [');
 
     let i = 0;
+    const blockTimer = this.createBlockTimer();
+    blockTimer.start(0);
+    console.time(`${this.documentId} stream images and annotations`);
     for await (const img of Image.aggregate(this.pipeline)) {
       i++;
 
@@ -288,16 +403,23 @@ export class AnnotationsExport {
         console.log(
           `processed img count: ${i}. remaining memory: ${JSON.stringify(process.memoryUsage())}`,
         );
+        blockTimer.start(i);
       }
     }
+    blockTimer.end();
+
+    console.timeEnd(`${this.documentId} stream images and annotations`);
 
     // end both upload streams and wait for promises to finish
     imagesUpload.streamToS3.end();
     annotationsUpload.streamToS3.end();
+    console.time(`${this.documentId} upload parts finalize`);
     const res = await Promise.allSettled([imagesUpload.promise, annotationsUpload.promise]);
+    console.timeEnd(`${this.documentId} upload parts finalize`);
     console.log('finished uploading all the parts: ', res);
 
     // concatenate images and annotations .json files via multipart upload copy part
+    console.time(`${this.documentId} multipart concat`);
     const initResponse = await this.s3.send(
       new S3.CreateMultipartUploadCommand({
         Key: this.filename,
@@ -332,6 +454,7 @@ export class AnnotationsExport {
         MultipartUpload: { Parts: completedParts },
       }),
     );
+    console.timeEnd(`${this.documentId} multipart concat`);
     console.log('multipart upload complete! ', result);
   }
 
@@ -350,7 +473,10 @@ export class AnnotationsExport {
     const annotationsArray = [];
 
     // get all images from MongoDB
+    console.time(`${this.documentId} fetch images`);
     const images = await Image.aggregate(this.pipeline);
+    console.timeEnd(`${this.documentId} fetch images`);
+    console.time(`${this.documentId} build records`);
     for (const img of images) {
       // create COCO image record, add to in-memory array
       const imgObj = this.createCOCOImg(img);
@@ -367,8 +493,10 @@ export class AnnotationsExport {
         annotationsArray.push(annoObj);
       }
     }
+    console.timeEnd(`${this.documentId} build records`);
 
     // combine images, annotations, categories, and info objects, stringify
+    console.time(`${this.documentId} stringify`);
     const data = JSON.stringify(
       {
         images: imagesArray,
@@ -379,9 +507,11 @@ export class AnnotationsExport {
       null,
       4,
     );
+    console.timeEnd(`${this.documentId} stringify`);
 
     // upload to S3 via putObject
     console.log('uploading data to s3');
+    console.time(`${this.documentId} putObject`);
     const res = await this.s3.send(
       new S3.PutObjectCommand({
         Bucket: this.bucket,
@@ -390,6 +520,7 @@ export class AnnotationsExport {
         ContentType: 'application/json; charset=utf-8',
       }),
     );
+    console.timeEnd(`${this.documentId} putObject`);
     console.log('successfully uploaded to s3: ', res);
   }
 
@@ -408,55 +539,67 @@ export class AnnotationsExport {
 
   // Lookup Project Tags and join tag names to single string
   flattenTags(imageTags: string[]): string {
-    if (!this.project) throw new InternalServerError('Project not initialized for tag flattening');
+    if (!this.projectTags) {
+      throw new InternalServerError('Project not initialized for tag flattening');
+    }
     const imageTagIds = imageTags.map((tag) => tag.toString());
-    const tagNames = this.project.tags
-      .filter((projectTag) => imageTagIds.includes(projectTag._id.toString()))
+    // Keeps project tag order, matching the previous output
+    const tagNames = this.projectTags
+      .filter((projectTag) => imageTagIds.includes(projectTag.id))
       .map((projectTag) => projectTag.name);
     return tagNames.join(', ');
   }
 
   flattenImgTransform(): Transformer {
+    let imageCount = 0;
     return transform((img) => {
-      let catCounts: Record<string, any> = {};
+      const timed = imageCount++ % 10000 === 0;
+      const label = timed ? `${this.documentId} flattenImg image ${imageCount - 1}` : '';
+      if (timed) console.time(label);
 
       const deployment = this.getDeployment(img);
-      const imgDateTime = DateTime.fromJSDate(img.dateTimeAdjusted);
-      const validatedBy = this.getValidatedByForCSV(img);
-      const flatImgRecord = {
-        _id: img._id,
-        dateAdded: DateTime.fromJSDate(img.dateAdded).setZone(this.timezone).toISO(),
-        dateTimeOriginal: imgDateTime.setZone(this.timezone).toISO(),
-        cameraId: img.cameraId,
-        projectId: img.projectId,
-        make: img.make,
-        deploymentId: img.deploymentId.toString(),
-        deploymentName: deployment.name === 'default' ? `${img.cameraId}-default` : deployment.name,
-        deploymentTimezone: deployment.timezone,
-        ...(img.originalFileName && { originalFileName: img.originalFileName }),
-        ...(img.path && { path: img.path }),
-        ...(deployment.location && {
-          deploymentLat: deployment.location.geometry.coordinates[1],
-          deploymentLong: deployment.location.geometry.coordinates[0],
-        }),
-        ...(img.comments && { comments: this.flattenComments(img.comments) }),
-        ...(img.tags && { tags: this.flattenTags(img.tags) }),
-        validatedBy: validatedBy,
-      };
+      const representativeLabels = img.objects.map(findRepresentativeLabel);
 
-      this.categories!.forEach((cat) => (catCounts[cat] = null));
-      for (const obj of img.objects) {
-        const representativeLabel = findRepresentativeLabel(obj);
+      // Start from a template with every column so all rows share one object shape,
+      // which is much cheaper to build and to stringify than spreading per-row objects
+      const row: Record<string, any> = Object.assign({}, this.rowTemplate);
+      row._id = img._id;
+      row.dateAdded = DateTime.fromJSDate(img.dateAdded).setZone(this.timezone).toISO();
+      row.dateTimeOriginal = DateTime.fromJSDate(img.dateTimeAdjusted)
+        .setZone(this.timezone)
+        .toISO();
+      row.cameraId = img.cameraId;
+      row.projectId = img.projectId;
+      row.make = img.make;
+      row.deploymentId = img.deploymentId.toString();
+      row.deploymentName =
+        deployment.name === 'default' ? `${img.cameraId}-default` : deployment.name;
+      row.deploymentTimezone = deployment.timezone;
+      if (img.originalFileName) row.originalFileName = img.originalFileName;
+      if (img.path) row.path = img.path;
+      if (deployment.location) {
+        row.deploymentLat = deployment.location.geometry.coordinates[1];
+        row.deploymentLong = deployment.location.geometry.coordinates[0];
+      }
+      if (img.comments) row.comments = this.flattenComments(img.comments);
+      if (img.tags) row.tags = this.flattenTags(img.tags);
+      row.validatedBy = this.getValidatedByForCSV(img, representativeLabels);
+
+      // Category counts used to be spread over the base fields, so a label named like a
+      // base column (e.g. "path") replaces that column's value; keep that behaviour
+      for (const cat of this.collidingCategories!) row[cat] = null;
+      for (const representativeLabel of representativeLabels) {
         if (representativeLabel) {
           const cat = this.labelMap!.get(representativeLabel.labelId).name;
           if (this.aggregateObjects) {
-            catCounts[cat] = 1;
+            row[cat] = 1;
           } else {
-            catCounts[cat] = catCounts[cat] ? catCounts[cat] + 1 : 1;
+            row[cat] = row[cat] ? row[cat] + 1 : 1;
           }
         }
       }
-      return { ...flatImgRecord, ...catCounts };
+      if (timed) console.timeEnd(label);
+      return row;
     });
   }
 
@@ -482,15 +625,17 @@ export class AnnotationsExport {
 
   // Concatenate all users who validated the most representative label for
   // each object in the image
-  getValidatedByForCSV(img: ImageSchema): string {
+  getValidatedByForCSV(
+    img: ImageSchema,
+    representativeLabels: (LabelSchema | null)[] = img.objects.map(findRepresentativeLabel),
+  ): string {
     if (!img.reviewed) {
       return "Not Reviewed";
     }
     const validatedBy = new Set<string>();
-    for (const obj of img.objects) {
-      const representativeLabel = findRepresentativeLabel(obj);
+    for (const representativeLabel of representativeLabels) {
       if (
-        representativeLabel && 
+        representativeLabel &&
         representativeLabel.validation &&
         representativeLabel.validation.validated &&
         representativeLabel.validation.userId
@@ -502,8 +647,7 @@ export class AnnotationsExport {
   }
 
   getDeployment(img: ImageSchema): DeploymentSchema {
-    const camConfig = this.project!.cameraConfigs.find((cc) => idMatch(cc._id, img.cameraId));
-    const deployment = camConfig?.deployments.find((dep) => idMatch(dep._id, img.deploymentId));
+    const deployment = this.deploymentLookup!.get(`${img.cameraId}:${img.deploymentId}`);
     if (!deployment) throw new InternalServerError('Error finding deployment for image');
     return deployment;
   }
