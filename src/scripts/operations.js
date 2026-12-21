@@ -128,6 +128,11 @@ const pipeline = [
   },
 ];
 
+const internalDescriptionBackfillFilter = {
+  internalDescription: { $exists: false },
+  description: { $type: 'string', $ne: '' },
+};
+
 const operations = {
   'add-tag-filter-to-views': {
     getIds: async () => await Project.find({}).select('_id'),
@@ -704,6 +709,143 @@ const operations = {
       }
     },
   },
+
+  'backfill-project-internal-description': {
+    collection: 'projects',
+    getIds: async () =>
+      await Project.find(internalDescriptionBackfillFilter).select('_id description'),
+    update: async () => {
+      console.log('Copying Project.description to Project.internalDescription...');
+      const res = await Project.updateMany(internalDescriptionBackfillFilter, [
+        { $set: { internalDescription: '$description' } },
+      ]);
+      return { nModified: res.modifiedCount };
+    },
+  },
+
+  // Step 1 of organization de-duplication. Prints every distinct organization
+  // (with Project counts), flags groups of names that normalize to the same key,
+  // and writes a suggested old -> canonical mapping to backups/ for manual
+  // review. Never modifies documents.
+  'report-project-organizations': {
+    collection: 'projects',
+    getIds: async () => {
+      const orgCounts = await Project.collection
+        .aggregate([
+          { $match: { organization: { $type: 'string' } } },
+          { $group: { _id: '$organization', count: { $sum: 1 } } },
+          { $sort: { _id: 1 } },
+        ])
+        .toArray();
+
+      console.log(`\n${orgCounts.length} distinct organizations:`);
+      for (const { _id, count } of orgCounts) console.log(`  ${JSON.stringify(_id)} (${count})`);
+
+      const groups = new Map();
+      for (const org of orgCounts) {
+        const key = normalizeOrgKey(org._id);
+        groups.set(key, [...(groups.get(key) || []), org]);
+      }
+
+      const suggestedMap = {};
+      console.log('\nLikely duplicates (same normalized name):');
+      for (const variants of groups.values()) {
+        if (variants.length < 2) continue;
+        // suggest the most-used variant as canonical
+        const canonical = [...variants].sort((a, b) => b.count - a.count)[0]._id.trim();
+        console.log(`  -> ${JSON.stringify(canonical)}`);
+        for (const { _id, count } of variants) {
+          console.log(`       ${JSON.stringify(_id)} (${count})`);
+          if (_id !== canonical) suggestedMap[_id] = canonical;
+        }
+      }
+      // whitespace-only variants without a sibling still need trimming
+      for (const { _id } of orgCounts) {
+        if (_id !== _id.trim() && !suggestedMap[_id]) suggestedMap[_id] = _id.trim();
+      }
+
+      const mapPath = getOrgMapPath();
+      if (fs.existsSync(mapPath)) {
+        console.log(`\n${mapPath} already exists; not overwriting it.`);
+      } else {
+        fs.mkdirSync(path.dirname(mapPath), { recursive: true });
+        fs.writeFileSync(mapPath, JSON.stringify(suggestedMap, null, 2) + '\n', 'utf8');
+        console.log(`\nWrote suggested mapping to ${mapPath}`);
+      }
+      console.log(
+        'Review/edit that file (keys = existing names, values = canonical names; add any ' +
+          'abbreviations or misspellings not caught above), then run normalize-project-organizations.\n',
+      );
+      return [];
+    },
+    update: async () => ({ nModified: 0 }),
+  },
+
+  // Step 2 of organization de-duplication. Applies the reviewed mapping file
+  // written by report-project-organizations.
+  'normalize-project-organizations': {
+    collection: 'projects',
+    getIds: async () => {
+      const orgMap = loadOrgMap();
+      console.log('Applying organization mapping:', orgMap);
+      // use the raw collection so Mongoose's `trim` setter isn't applied to the
+      // query filter, which would prevent matching untrimmed values
+      return await Project.collection
+        .find(
+          { organization: { $in: Object.keys(orgMap) } },
+          { projection: { _id: 1, organization: 1 } },
+        )
+        .toArray();
+    },
+    update: async () => {
+      const orgMap = loadOrgMap();
+      const res = { nModified: 0 };
+      for (const [oldName, canonical] of Object.entries(orgMap)) {
+        const { modifiedCount } = await Project.collection.updateMany(
+          { organization: oldName },
+          { $set: { organization: canonical } },
+        );
+        console.log(`${JSON.stringify(oldName)} -> ${JSON.stringify(canonical)}: ${modifiedCount}`);
+        res.nModified += modifiedCount;
+      }
+      return res;
+    },
+  },
 };
+
+// Loose comparison key used to group likely-duplicate organization names.
+// Keep in sync with normalizeOrgKey in animl-frontend's projectFormConfig.js
+function normalizeOrgKey(name) {
+  return name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\b(the|inc|incorporated|llc|ltd|corp|corporation)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getOrgMapPath() {
+  const stage = process.env.STAGE || 'dev';
+  return path.join(appRoot.path, backupConfig.BACKUP_DIR, `organization-map--animl-${stage}.json`);
+}
+
+function loadOrgMap() {
+  const mapPath = getOrgMapPath();
+  if (!fs.existsSync(mapPath)) {
+    throw new Error(`${mapPath} not found. Run report-project-organizations first.`);
+  }
+  const raw = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+  const orgMap = {};
+  for (const [oldName, canonical] of Object.entries(raw)) {
+    if (typeof canonical !== 'string' || !canonical.trim()) {
+      throw new Error(`Invalid canonical organization for ${JSON.stringify(oldName)}`);
+    }
+    if (oldName !== canonical.trim()) orgMap[oldName] = canonical.trim();
+  }
+  return orgMap;
+}
 
 export { operations };

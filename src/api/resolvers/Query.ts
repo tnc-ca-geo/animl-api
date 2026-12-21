@@ -10,6 +10,10 @@ export default {
     return context.models.Project.getProjects(input, context);
   },
 
+  organizations: async (_: unknown, __: unknown, context: Context): Promise<string[]> => {
+    return context.models.Project.getOrganizations(context);
+  },
+
   me: async (_: unknown, __: unknown, context: Context): Promise<gql.CurrentUser> => {
     return context.models.User.getCurrentUser({}, context);
   },

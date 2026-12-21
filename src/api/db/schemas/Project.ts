@@ -85,11 +85,33 @@ const CameraConfigSchema = new Schema({
   deployments: { type: [DeploymentSchema] },
 });
 
+export const PROJECT_USE_CASES = [
+  'biosecurity',
+  'research',
+  'monitoring_conservation_interventions',
+  'human_wildlife_conflict_mitigation',
+  'other',
+] as const;
+
+const PointOfContactSchema = new Schema(
+  {
+    name: { type: String, trim: true },
+    email: { type: String, trim: true, lowercase: true },
+  },
+  { _id: false },
+);
+
+// NOTE: internalDescription, pointOfContact, and useCases are required at
+// creation time (enforced in CreateProjectInput & ProjectModel.createProject),
+// but are optional here because legacy Projects have not all been backfilled
 const ProjectSchema = new Schema({
   _id: { type: String, required: true } /* _id is name in_snake_case */,
   name: { type: String, required: true },
   timezone: { type: String, default: 'America/Los_Angeles', required: true },
   description: { type: String },
+  internalDescription: { type: String },
+  pointOfContact: { type: PointOfContactSchema },
+  useCases: { type: [{ type: String, enum: PROJECT_USE_CASES }], default: undefined },
   views: { type: [ViewSchema], required: true },
   cameraConfigs: { type: [CameraConfigSchema] },
   availableMLModels: { type: [{ type: String, ref: 'MLModel' }] },
@@ -115,7 +137,7 @@ const ProjectSchema = new Schema({
   tags: { type: [ProjectTagSchema] },
   type: { type: String, enum: ['internal', 'external'] },
   stage: { type: String, enum: ['demo', 'production'] },
-  organization: { type: String },
+  organization: { type: String, trim: true },
   location: { type: LocationSchema },
   country: { type: String },
   state_province: { type: String },

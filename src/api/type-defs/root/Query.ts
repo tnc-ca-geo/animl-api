@@ -5,6 +5,8 @@ export default /* GraphQL */ `
     tasks(input: QueryTasksInput): TasksPayload
     task(input: QueryTaskInput!): Task
     projects(input: QueryProjectsInput): [Project!]
+    "Distinct organization names across all Projects. Superuser only."
+    organizations: [String!]!
     image(input: QueryImageInput!): Image
     images(input: QueryImagesInput!): ImagesConnection
     imagesCount(input: QueryImagesCountInput!): ImagesCount

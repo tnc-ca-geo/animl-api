@@ -38,11 +38,29 @@ export default /* GraphQL */ `
     production
   }
 
+  enum ProjectUseCase {
+    biosecurity
+    research
+    monitoring_conservation_interventions
+    human_wildlife_conflict_mitigation
+    other
+  }
+
+  type PointOfContact {
+    name: String
+    email: String
+  }
+
   type Project {
     _id: String!
     name: String!
     timezone: String!
     description: String
+    "Admin-only summary of the Project (who, what, where). Null for non-superusers."
+    internalDescription: String
+    "Null for non-superusers."
+    pointOfContact: PointOfContact
+    useCases: [ProjectUseCase!]
     views: [View!]!
     automationRules: [AutomationRule!]
     cameraConfigs: [CameraConfig!]

@@ -66,7 +66,7 @@ async function updateDocuments() {
       const res = await operations[op].update(config);
       console.log('res: ', res);
       if (res.nModified === matchCount) {
-        await createLogFile('images', matchingImageIds, op);
+        await createLogFile(operations[op].collection ?? 'images', matchingImageIds, op);
       } else {
         const msg = `There was a discrepancy between the number of matching documents
           and the number of modified documents: ${matchCount} vs ${res.nModified}`;
