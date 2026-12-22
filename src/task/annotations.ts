@@ -73,21 +73,6 @@ export class AnnotationsExport {
   ) {
     this.config = config;
     this.s3 = new S3.S3Client({ region: process.env.AWS_DEFAULT_REGION });
-    // Time each part that @aws-sdk/lib-storage uploads, from request start to response
-    this.s3.middlewareStack.add(
-      (next, context) => async (args) => {
-        if (context.commandName !== 'UploadPartCommand') return next(args);
-        const input = args.input as { Key?: string; PartNumber?: number };
-        const label = `s3 upload ${input.Key} part ${input.PartNumber}`;
-        console.time(label);
-        try {
-          return await next(args);
-        } finally {
-          console.timeEnd(label);
-        }
-      },
-      { step: 'initialize', name: 'timeUploadPart' },
-    );
     this.user = { is_superuser: true } as User;
     this.projectId = projectId;
     this.documentId = documentId;
@@ -106,34 +91,8 @@ export class AnnotationsExport {
     this.notReviewedCount = 0;
   }
 
-  // Fixed amount of export-like CPU work (string building, dates, JSON); lower ms = faster core.
-  // Distinguishes slow hosts from throttling when two containers report the same CPU model.
-  cpuBenchmark(): number {
-    const start = performance.now();
-    let checksum = 0;
-    for (let i = 0; i < 50000; i++) {
-      const row = { id: `img:${i}`, n: i, date: new Date(1700000000000 + i * 1000).toISOString() };
-      checksum += JSON.stringify(row).length;
-    }
-    const ms = performance.now() - start;
-    // use the checksum so the loop can't be optimized away
-    return checksum > 0 ? Number(ms.toFixed(1)) : -1;
-  }
-
   async init() {
     console.log('initializing Export');
-    // Logged to correlate export throughput with the Lambda host's hardware
-    const cpus = os.cpus();
-    console.log(
-      `${this.documentId} host cpu: ${JSON.stringify({
-        model: cpus[0]?.model,
-        speedMHz: cpus[0]?.speed,
-        count: cpus.length,
-        arch: process.arch,
-        node: process.version,
-        benchmarkMs: this.cpuBenchmark(),
-      })}`,
-    );
     try {
       const sanitizedFilters = this.sanitizeFilters();
       const pipeline = buildPipeline(sanitizedFilters, this.projectId);
@@ -143,21 +102,15 @@ export class AnnotationsExport {
       let reviewedPipeline = pipeline.map((stage) => ({ ...stage }));
       reviewedPipeline.push({ $match: { reviewed: true } });
 
-      console.time(`${this.documentId} count not reviewed`);
       this.notReviewedCount = await this.getCount(notReviewedPipeline);
-      console.timeEnd(`${this.documentId} count not reviewed`);
-      console.time(`${this.documentId} count reviewed`);
       this.reviewedCount = await this.getCount(reviewedPipeline);
-      console.timeEnd(`${this.documentId} count reviewed`);
 
       if (this.onlyIncludeReviewed) {
         sanitizedFilters.reviewed = true;
       }
 
       this.pipeline = buildPipeline(sanitizedFilters, this.projectId);
-      console.time(`${this.documentId} count exported`);
       this.imageCount = await this.getCount(this.pipeline);
-      console.timeEnd(`${this.documentId} count exported`);
 
       const [project] = await ProjectModel.getProjects(
         { _ids: [this.projectId] },
@@ -228,7 +181,6 @@ export class AnnotationsExport {
     console.log('exporting to CSV');
 
     try {
-      console.time('CSV export time');
       // prep transformation and upload streams
       const flattenImg = this.flattenImgTransform();
       const columns = this.config.CSV_EXPORT_COLUMNS.concat(this.categories!);
@@ -276,15 +228,12 @@ export class AnnotationsExport {
       await promise;
       console.timeEnd(`${this.documentId} upload finalize`);
       console.log('upload complete');
-      console.timeEnd('CSV export time');
     } catch (err) {
       throw new InternalServerError('Error exporting to CSV: ' + (err as Error).message);
     }
 
     // get presigned url for new S3 object (expires in one hour)
-    console.time(`${this.documentId} presigned url`);
     this.presignedURL = await this.getPresignedURL();
-    console.timeEnd(`${this.documentId} presigned url`);
 
     return {
       url: this.presignedURL,
@@ -336,9 +285,7 @@ export class AnnotationsExport {
     }
 
     // get presigned url for new S3 object (expires in one hour)
-    console.time(`${this.documentId} presigned url`);
     this.presignedURL = await this.getPresignedURL();
-    console.timeEnd(`${this.documentId} presigned url`);
 
     return {
       url: this.presignedURL,
@@ -400,9 +347,6 @@ export class AnnotationsExport {
       }
 
       if (i % 10000 === 0) {
-        console.log(
-          `processed img count: ${i}. remaining memory: ${JSON.stringify(process.memoryUsage())}`,
-        );
         blockTimer.start(i);
       }
     }
@@ -551,12 +495,7 @@ export class AnnotationsExport {
   }
 
   flattenImgTransform(): Transformer {
-    let imageCount = 0;
     return transform((img) => {
-      const timed = imageCount++ % 10000 === 0;
-      const label = timed ? `${this.documentId} flattenImg image ${imageCount - 1}` : '';
-      if (timed) console.time(label);
-
       const deployment = this.getDeployment(img);
       const representativeLabels = img.objects.map(findRepresentativeLabel);
 
@@ -598,7 +537,6 @@ export class AnnotationsExport {
           }
         }
       }
-      if (timed) console.timeEnd(label);
       return row;
     });
   }
