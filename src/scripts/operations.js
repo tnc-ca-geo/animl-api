@@ -10,6 +10,7 @@ import Project from '../../.build/api/db/schemas/Project.js';
 import { getQueryableLabelIds, isImageReviewed } from '../../.build/api/db/models/utils.js';
 import { buildImgUrl } from '../../.build/api/db/models/utils.js';
 import { backupConfig } from './backupConfig.js';
+import { iso31661 } from 'iso-3166';
 
 const ObjectId = Mongoose.Types.ObjectId;
 
@@ -132,6 +133,44 @@ const internalDescriptionBackfillFilter = {
   internalDescription: { $exists: false },
   description: { $type: 'string', $ne: '' },
 };
+
+// Canonical Project.country names are the common English names for ISO-3166
+// countries. Must match countryOptions in animl-frontend's src/app/countries.js
+const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+const CANONICAL_COUNTRY_NAMES = new Set(iso31661.map(({ alpha2 }) => regionNames.of(alpha2)));
+
+// Common alternate names (incl. Mapbox's) not derivable from the ISO data
+const COUNTRY_ALIASES = {
+  US: ['USA', 'U.S.', 'U.S.A.', 'United States of America'],
+  GB: ['UK', 'U.K.', 'Great Britain', 'Britain', 'England', 'Scotland', 'Wales'],
+  CD: ['Democratic Republic of the Congo', 'DRC', 'DR Congo'],
+  CG: ['Republic of the Congo'],
+  CI: ['Ivory Coast', "Cote d'Ivoire"],
+  TR: ['Turkey'],
+  CZ: ['Czech Republic'],
+  MM: ['Myanmar', 'Burma'],
+  HK: ['Hong Kong'],
+  MO: ['Macao', 'Macau'],
+  PS: ['Palestine', 'State of Palestine'],
+  KR: ['Republic of Korea'],
+  KP: ['North Korea'],
+  SZ: ['Swaziland'],
+  MK: ['Macedonia'],
+  CV: ['Cape Verde'],
+  TL: ['East Timor'],
+  VA: ['Vatican', 'Holy See'],
+};
+
+// normalized name/code/alias -> Set of canonical names it could refer to
+const COUNTRY_LOOKUP = new Map();
+for (const { alpha2, alpha3, name: isoName } of iso31661) {
+  const canonical = regionNames.of(alpha2);
+  const keys = [canonical, isoName, isoName.split(',')[0], alpha2, alpha3];
+  for (const key of [...keys, ...(COUNTRY_ALIASES[alpha2] || [])]) {
+    const normalized = normalizeNameKey(key);
+    COUNTRY_LOOKUP.set(normalized, (COUNTRY_LOOKUP.get(normalized) || new Set()).add(canonical));
+  }
+}
 
 const operations = {
   'add-tag-filter-to-views': {
@@ -723,6 +762,7 @@ const operations = {
     },
   },
 
+
   // Step 1 of organization de-duplication. Prints every distinct organization
   // (with Project counts), flags groups of names that normalize to the same key,
   // and writes a suggested old -> canonical mapping to backups/ for manual
@@ -730,20 +770,14 @@ const operations = {
   'report-project-organizations': {
     collection: 'projects',
     getIds: async () => {
-      const orgCounts = await Project.collection
-        .aggregate([
-          { $match: { organization: { $type: 'string' } } },
-          { $group: { _id: '$organization', count: { $sum: 1 } } },
-          { $sort: { _id: 1 } },
-        ])
-        .toArray();
+      const orgCounts = await countDistinctValues('organization');
 
       console.log(`\n${orgCounts.length} distinct organizations:`);
       for (const { _id, count } of orgCounts) console.log(`  ${JSON.stringify(_id)} (${count})`);
 
       const groups = new Map();
       for (const org of orgCounts) {
-        const key = normalizeOrgKey(org._id);
+        const key = normalizeNameKey(org._id);
         groups.set(key, [...(groups.get(key) || []), org]);
       }
 
@@ -764,17 +798,10 @@ const operations = {
         if (_id !== _id.trim() && !suggestedMap[_id]) suggestedMap[_id] = _id.trim();
       }
 
-      const mapPath = getOrgMapPath();
-      if (fs.existsSync(mapPath)) {
-        console.log(`\n${mapPath} already exists; not overwriting it.`);
-      } else {
-        fs.mkdirSync(path.dirname(mapPath), { recursive: true });
-        fs.writeFileSync(mapPath, JSON.stringify(suggestedMap, null, 2) + '\n', 'utf8');
-        console.log(`\nWrote suggested mapping to ${mapPath}`);
-      }
-      console.log(
-        'Review/edit that file (keys = existing names, values = canonical names; add any ' +
-          'abbreviations or misspellings not caught above), then run normalize-project-organizations.\n',
+      writeSuggestedMap(
+        'organization',
+        suggestedMap,
+        'add any abbreviations or misspellings not caught above',
       );
       return [];
     },
@@ -783,39 +810,59 @@ const operations = {
 
   // Step 2 of organization de-duplication. Applies the reviewed mapping file
   // written by report-project-organizations.
-  'normalize-project-organizations': {
+  'normalize-project-organizations': buildNormalizeOperation('organization', {
+    reportOp: 'report-project-organizations',
+  }),
+
+  // Step 1 of country normalization. Lists every distinct Project.country that
+  // isn't one of the canonical names offered by the create/edit Project forms,
+  // and writes a suggested old -> canonical mapping to backups/ for manual
+  // review. Never modifies documents.
+  'report-project-countries': {
     collection: 'projects',
     getIds: async () => {
-      const orgMap = loadOrgMap();
-      console.log('Applying organization mapping:', orgMap);
-      // use the raw collection so Mongoose's `trim` setter isn't applied to the
-      // query filter, which would prevent matching untrimmed values
-      return await Project.collection
-        .find(
-          { organization: { $in: Object.keys(orgMap) } },
-          { projection: { _id: 1, organization: 1 } },
-        )
-        .toArray();
-    },
-    update: async () => {
-      const orgMap = loadOrgMap();
-      const res = { nModified: 0 };
-      for (const [oldName, canonical] of Object.entries(orgMap)) {
-        const { modifiedCount } = await Project.collection.updateMany(
-          { organization: oldName },
-          { $set: { organization: canonical } },
+      const countryCounts = await countDistinctValues('country');
+      const nonCanonical = countryCounts.filter(({ _id }) => !CANONICAL_COUNTRY_NAMES.has(_id));
+
+      console.log(
+        `\n${countryCounts.length} distinct countries, ${nonCanonical.length} not in the canonical list:`,
+      );
+      const suggestedMap = {};
+      for (const { _id, count } of nonCanonical) {
+        const suggestion = suggestCountry(_id);
+        suggestedMap[_id] = suggestion ?? '';
+        console.log(
+          `  ${JSON.stringify(_id)} (${count}) -> ${
+            suggestion ? JSON.stringify(suggestion) : 'NO MATCH, fill in manually'
+          }`,
         );
-        console.log(`${JSON.stringify(oldName)} -> ${JSON.stringify(canonical)}: ${modifiedCount}`);
-        res.nModified += modifiedCount;
       }
-      return res;
+
+      writeSuggestedMap(
+        'country',
+        suggestedMap,
+        'fill in any empty values with a canonical country name',
+      );
+      return [];
     },
+    update: async () => ({ nModified: 0 }),
   },
+
+  // Step 2 of country normalization. Applies the reviewed mapping file written
+  // by report-project-countries.
+  'normalize-project-countries': buildNormalizeOperation('country', {
+    reportOp: 'report-project-countries',
+    validateTarget: (name) => {
+      if (!CANONICAL_COUNTRY_NAMES.has(name)) {
+        throw new Error(`${JSON.stringify(name)} is not a canonical country name`);
+      }
+    },
+  }),
 };
 
-// Loose comparison key used to group likely-duplicate organization names.
+// Loose comparison key used to group likely-duplicate names.
 // Keep in sync with normalizeOrgKey in animl-frontend's projectFormConfig.js
-function normalizeOrgKey(name) {
+function normalizeNameKey(name) {
   return name
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -827,25 +874,88 @@ function normalizeOrgKey(name) {
     .trim();
 }
 
-function getOrgMapPath() {
-  const stage = process.env.STAGE || 'dev';
-  return path.join(appRoot.path, backupConfig.BACKUP_DIR, `organization-map--animl-${stage}.json`);
+// Returns the canonical country name for a non-canonical value, or null if
+// there is no unambiguous match
+function suggestCountry(value) {
+  const matches = COUNTRY_LOOKUP.get(normalizeNameKey(value));
+  return matches?.size === 1 ? [...matches][0] : null;
 }
 
-function loadOrgMap() {
-  const mapPath = getOrgMapPath();
+async function countDistinctValues(field) {
+  return await Project.collection
+    .aggregate([
+      { $match: { [field]: { $type: 'string' } } },
+      { $group: { _id: `$${field}`, count: { $sum: 1 } } },
+      { $sort: { _id: 1 } },
+    ])
+    .toArray();
+}
+
+function getMappingPath(field) {
+  const stage = process.env.STAGE || 'dev';
+  return path.join(appRoot.path, backupConfig.BACKUP_DIR, `${field}-map--animl-${stage}.json`);
+}
+
+function writeSuggestedMap(field, suggestedMap, reviewHint) {
+  const mapPath = getMappingPath(field);
+  if (fs.existsSync(mapPath)) {
+    console.log(`\n${mapPath} already exists; not overwriting it.`);
+  } else {
+    fs.mkdirSync(path.dirname(mapPath), { recursive: true });
+    fs.writeFileSync(mapPath, JSON.stringify(suggestedMap, null, 2) + '\n', 'utf8');
+    console.log(`\nWrote suggested mapping to ${mapPath}`);
+  }
+  console.log(
+    `Review/edit that file (keys = existing values, values = canonical values; ${reviewHint}), ` +
+      `then run normalize-project-${field === 'country' ? 'countries' : `${field}s`}.\n`,
+  );
+}
+
+function loadMapping(field, { reportOp, validateTarget }) {
+  const mapPath = getMappingPath(field);
   if (!fs.existsSync(mapPath)) {
-    throw new Error(`${mapPath} not found. Run report-project-organizations first.`);
+    throw new Error(`${mapPath} not found. Run ${reportOp} first.`);
   }
   const raw = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
-  const orgMap = {};
-  for (const [oldName, canonical] of Object.entries(raw)) {
+  const mapping = {};
+  for (const [oldValue, canonical] of Object.entries(raw)) {
     if (typeof canonical !== 'string' || !canonical.trim()) {
-      throw new Error(`Invalid canonical organization for ${JSON.stringify(oldName)}`);
+      throw new Error(`Missing canonical ${field} for ${JSON.stringify(oldValue)} in ${mapPath}`);
     }
-    if (oldName !== canonical.trim()) orgMap[oldName] = canonical.trim();
+    validateTarget?.(canonical.trim());
+    if (oldValue !== canonical.trim()) mapping[oldValue] = canonical.trim();
   }
-  return orgMap;
+  return mapping;
+}
+
+// Builds an operation that rewrites Project[field] values per a reviewed
+// old -> canonical mapping file in backups/
+function buildNormalizeOperation(field, opts) {
+  return {
+    collection: 'projects',
+    getIds: async () => {
+      const mapping = loadMapping(field, opts);
+      console.log(`Applying ${field} mapping:`, mapping);
+      // use the raw collection so Mongoose setters (e.g. `trim`) aren't applied
+      // to the query filter, which would prevent matching untrimmed values
+      return await Project.collection
+        .find({ [field]: { $in: Object.keys(mapping) } }, { projection: { _id: 1, [field]: 1 } })
+        .toArray();
+    },
+    update: async () => {
+      const mapping = loadMapping(field, opts);
+      const res = { nModified: 0 };
+      for (const [oldValue, canonical] of Object.entries(mapping)) {
+        const { modifiedCount } = await Project.collection.updateMany(
+          { [field]: oldValue },
+          { $set: { [field]: canonical } },
+        );
+        console.log(`${JSON.stringify(oldValue)} -> ${JSON.stringify(canonical)}: ${modifiedCount}`);
+        res.nModified += modifiedCount;
+      }
+      return res;
+    },
+  };
 }
 
 export { operations };
