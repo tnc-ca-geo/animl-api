@@ -84,27 +84,34 @@ tape('ProjectModel.updateProject: validates admin metadata fields', async (t) =>
   t.end();
 });
 
-tape('ProjectModel.createProject: requires use cases', async (t) => {
+tape('ProjectModel.createProject: superuser-only and requires use cases', async (t) => {
   Sinon.restore();
   MockConfig(t);
+  const save = Sinon.stub(ProjectSchema.prototype, 'save');
+
+  const input = {
+    name: 'New',
+    description: 'd',
+    internalDescription: 'i',
+    pointOfContact: { name: 'A', email: 'a@example.com' },
+    useCases: ['research'],
+    timezone: 'UTC',
+    availableMLModels: ['megadetector'],
+  };
 
   await expectError(
     t,
-    ProjectModel.createProject(
-      {
-        name: 'New',
-        description: 'd',
-        internalDescription: 'i',
-        pointOfContact: { name: 'A', email: 'a@example.com' },
-        useCases: [],
-        timezone: 'UTC',
-        availableMLModels: ['megadetector'],
-      },
-      { user: superuser, config: {} },
-    ),
+    ProjectModel.createProject(input, { user: manager, config: {} }),
+    'FORBIDDEN',
+    'non-superuser cannot create a project',
+  );
+  await expectError(
+    t,
+    ProjectModel.createProject({ ...input, useCases: [] }, { user: superuser, config: {} }),
     'DB_VALIDATION_FAILED',
     'rejects empty useCases',
   );
+  t.ok(save.notCalled, 'no project was saved');
 
   Sinon.restore();
   t.end();

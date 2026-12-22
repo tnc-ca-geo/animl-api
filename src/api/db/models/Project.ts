@@ -136,6 +136,9 @@ export class ProjectModel {
       // in that no users will have permission to see the project
       throw new AuthenticationError('Projects must be created by an authenticated user');
     }
+    if (!context.user['is_superuser']) {
+      throw new ForbiddenError('Only superusers can create projects');
+    }
 
     if (!input.availableMLModels.length)
       throw new DBValidationError('At least 1 MLModel must be enabled for a project');
@@ -993,6 +996,7 @@ export default class AuthedProjectModel extends BaseAuthedModel {
     return ProjectModel.getProjects(...args);
   }
 
+  // No role check needed — superuser check is done inside the static method
   createProject(...args: MethodParams<typeof ProjectModel.createProject>) {
     return ProjectModel.createProject(...args);
   }
