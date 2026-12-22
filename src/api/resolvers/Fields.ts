@@ -1,5 +1,6 @@
 import { Context } from '../handler.js';
 import type { ImageSchema } from '../db/schemas/Image.js';
+import type { ProjectSchema } from '../db/schemas/Project.js';
 import { buildImgUrl } from '../db/models/utils.js';
 import type { SignedImageUrl } from '../../@types/graphql.js';
 
@@ -8,6 +9,12 @@ import type { SignedImageUrl } from '../../@types/graphql.js';
 // https://www.apollographql.com/docs/apollo-server/data/resolvers/#resolver-chains
 
 export default {
+  Project: {
+    internalDescription: (parent: ProjectSchema, _: unknown, context: Context) =>
+      context.user['is_superuser'] ? parent.internalDescription : null,
+    pointOfContact: (parent: ProjectSchema, _: unknown, context: Context) =>
+      context.user['is_superuser'] ? parent.pointOfContact : null,
+  },
   Image: {
     url: (parent: ImageSchema, _: unknown, context: Context) =>
       Object.fromEntries(

@@ -42,6 +42,40 @@ const MAX_TAG_DELETE = 50000;
 
 const ObjectId = mongoose.Types.ObjectId;
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const ADMIN_ONLY_PROJECT_FIELDS = [
+  'timezone',
+  'availableMLModels',
+  'internalDescription',
+  'pointOfContact',
+  'useCases',
+] as const;
+
+// Validates the admin metadata fields on create/update inputs. Fields that are
+// undefined are skipped so partial updates are allowed, but explicit nulls or
+// blank values are rejected since these fields are required once set
+function validateProjectAdminFields(
+  input: Pick<
+    gql.CreateProjectInput | gql.UpdateProjectInput,
+    'internalDescription' | 'pointOfContact' | 'useCases'
+  >,
+) {
+  if (input.internalDescription !== undefined && !input.internalDescription?.trim()) {
+    throw new DBValidationError('An internal description is required');
+  }
+  if (input.pointOfContact !== undefined) {
+    const { name, email } = input.pointOfContact ?? {};
+    if (!name?.trim()) throw new DBValidationError('A point of contact name is required');
+    if (!email || !EMAIL_PATTERN.test(email.trim())) {
+      throw new DBValidationError('A valid point of contact email is required');
+    }
+  }
+  if (input.useCases !== undefined && !input.useCases?.length) {
+    throw new DBValidationError('At least 1 use case must be selected');
+  }
+}
+
 export class ProjectModel {
   static async queryById(_id: string) {
     const query = { _id: { $eq: _id } };
@@ -79,6 +113,20 @@ export class ProjectModel {
     }
   }
 
+  static async getOrganizations(context: Pick<Context, 'user'>): Promise<string[]> {
+    if (!context.user['is_superuser']) {
+      throw new ForbiddenError('Only superusers can list organizations');
+    }
+    try {
+      const orgs: (string | null)[] = await Project.distinct('organization');
+      const unique = new Set(orgs.map((o) => o?.trim()).filter((o): o is string => !!o));
+      return [...unique].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    } catch (err) {
+      if (err instanceof GraphQLError) throw err;
+      throw new InternalServerError(err as string);
+    }
+  }
+
   static async createProject(
     input: gql.CreateProjectInput,
     context: Pick<Context, 'user' | 'config'>,
@@ -88,9 +136,13 @@ export class ProjectModel {
       // in that no users will have permission to see the project
       throw new AuthenticationError('Projects must be created by an authenticated user');
     }
+    if (!context.user['is_superuser']) {
+      throw new ForbiddenError('Only superusers can create projects');
+    }
 
     if (!input.availableMLModels.length)
       throw new DBValidationError('At least 1 MLModel must be enabled for a project');
+    validateProjectAdminFields(input);
     const models = (
       await MLModelModel.getMLModels({
         _ids: input.availableMLModels,
@@ -161,10 +213,12 @@ export class ProjectModel {
         throw new ForbiddenError('The default project cannot be edited');
       }
 
-      // timezone and availableMLModels are superuser-only fields
-      if ((input.timezone || input.availableMLModels) && !context.user['is_superuser']) {
-        throw new ForbiddenError('Only superusers can update timezone or availableMLModels');
+      // timezone, availableMLModels, and admin metadata are superuser-only fields
+      const adminFields = ADMIN_ONLY_PROJECT_FIELDS.filter((f) => input[f] !== undefined);
+      if (adminFields.length && !context.user['is_superuser']) {
+        throw new ForbiddenError(`Only superusers can update ${adminFields.join(', ')}`);
       }
+      validateProjectAdminFields(input);
 
       // Merge availableMLModels (union only — models can be added but not removed)
       if (input.availableMLModels) {
@@ -942,8 +996,14 @@ export default class AuthedProjectModel extends BaseAuthedModel {
     return ProjectModel.getProjects(...args);
   }
 
+  // No role check needed — superuser check is done inside the static method
   createProject(...args: MethodParams<typeof ProjectModel.createProject>) {
     return ProjectModel.createProject(...args);
+  }
+
+  // No role check needed — superuser check is done inside the static method
+  getOrganizations(...args: MethodParams<typeof ProjectModel.getOrganizations>) {
+    return ProjectModel.getOrganizations(...args);
   }
 
   @roleCheck(WRITE_PROJECT_ROLES)

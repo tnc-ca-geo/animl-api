@@ -219,13 +219,16 @@ export type CreateProjectInput = {
   availableMLModels: Array<Scalars['String']['input']>;
   country?: InputMaybe<Scalars['String']['input']>;
   description: Scalars['String']['input'];
+  internalDescription: Scalars['String']['input'];
   location?: InputMaybe<LocationInput>;
   name: Scalars['String']['input'];
   organization?: InputMaybe<Scalars['String']['input']>;
+  pointOfContact: PointOfContactInput;
   stage?: InputMaybe<ProjectStage>;
   state_province?: InputMaybe<Scalars['String']['input']>;
   timezone: Scalars['String']['input'];
   type?: InputMaybe<ProjectType>;
+  useCases: Array<ProjectUseCase>;
 };
 
 export type CreateProjectLabelInput = {
@@ -1040,6 +1043,17 @@ export type PointInput = {
   type: Scalars['String']['input'];
 };
 
+export type PointOfContact = {
+  __typename?: 'PointOfContact';
+  email?: Maybe<Scalars['String']['output']>;
+  name?: Maybe<Scalars['String']['output']>;
+};
+
+export type PointOfContactInput = {
+  email: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+};
+
 export type Project = {
   __typename?: 'Project';
   _id: Scalars['String']['output'];
@@ -1049,15 +1063,20 @@ export type Project = {
   country?: Maybe<Scalars['String']['output']>;
   created: Scalars['Date']['output'];
   description?: Maybe<Scalars['String']['output']>;
+  /** Admin-only summary of the Project (who, what, where). Null for non-superusers. */
+  internalDescription?: Maybe<Scalars['String']['output']>;
   labels?: Maybe<Array<ProjectLabel>>;
   location?: Maybe<Location>;
   name: Scalars['String']['output'];
   organization?: Maybe<Scalars['String']['output']>;
+  /** Null for non-superusers. */
+  pointOfContact?: Maybe<PointOfContact>;
   stage?: Maybe<ProjectStage>;
   state_province?: Maybe<Scalars['String']['output']>;
   tags?: Maybe<Array<ProjectTag>>;
   timezone: Scalars['String']['output'];
   type?: Maybe<ProjectType>;
+  useCases?: Maybe<Array<ProjectUseCase>>;
   views: Array<View>;
 };
 
@@ -1131,6 +1150,13 @@ export type ProjectType =
   | 'external'
   | 'internal';
 
+export type ProjectUseCase =
+  | 'biosecurity'
+  | 'human_wildlife_conflict_mitigation'
+  | 'monitoring_conservation_interventions'
+  | 'other'
+  | 'research';
+
 export type Query = {
   __typename?: 'Query';
   batches?: Maybe<BatchesConnection>;
@@ -1143,6 +1169,8 @@ export type Query = {
   labels?: Maybe<LabelList>;
   me: CurrentUser;
   mlModels?: Maybe<Array<MlModel>>;
+  /** Distinct organization names across all Projects. Superuser only. */
+  organizations: Array<Scalars['String']['output']>;
   platformStats?: Maybe<PlatformStatsSnapshot>;
   platformStatsHistory: Array<PlatformStatsSnapshot>;
   projects?: Maybe<Array<Project>>;
@@ -1441,13 +1469,16 @@ export type UpdateProjectInput = {
   availableMLModels?: InputMaybe<Array<Scalars['String']['input']>>;
   country?: InputMaybe<Scalars['String']['input']>;
   description?: InputMaybe<Scalars['String']['input']>;
+  internalDescription?: InputMaybe<Scalars['String']['input']>;
   location?: InputMaybe<LocationInput>;
   name?: InputMaybe<Scalars['String']['input']>;
   organization?: InputMaybe<Scalars['String']['input']>;
+  pointOfContact?: InputMaybe<PointOfContactInput>;
   stage?: InputMaybe<ProjectStage>;
   state_province?: InputMaybe<Scalars['String']['input']>;
   timezone?: InputMaybe<Scalars['String']['input']>;
   type?: InputMaybe<ProjectType>;
+  useCases?: InputMaybe<Array<ProjectUseCase>>;
 };
 
 export type UpdateProjectLabelInput = {
