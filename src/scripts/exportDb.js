@@ -61,6 +61,7 @@ async function exportDb() {
     db,
     dbUri: config['/DB/MONGO_DB_URL'].split('?')[0],
     outputPath: snapshotPath,
+    collections: [], // Collections to back up. If empty, all collections will be backed up.
   };
 
   try {
@@ -72,8 +73,9 @@ async function exportDb() {
     const colCount = collections.length;
     console.log(`${colCount} collections found: ${collections.join(', ')}`);
 
-    for (const collection of collections) {
-      backupCollection(collection, options);
+    const collectionsToBackup = options.collections.length > 0 ? options.collections : collections;
+    for (const collection of collectionsToBackup) {
+      await backupCollection(collection, options);
     }
 
     // TODO: zip results
