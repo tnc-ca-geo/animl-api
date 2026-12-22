@@ -925,6 +925,15 @@ function loadMapping(field, { reportOp, validateTarget }) {
     validateTarget?.(canonical.trim());
     if (oldValue !== canonical.trim()) mapping[oldValue] = canonical.trim();
   }
+  const sourceValues = new Set(Object.keys(mapping));
+  for (const [oldValue, canonical] of Object.entries(mapping)) {
+    if (sourceValues.has(canonical)) {
+      throw new Error(
+        `Chained or cyclic ${field} mapping: ${JSON.stringify(oldValue)} -> ${JSON.stringify(canonical)}. ` +
+          'Map each source directly to its final canonical value.',
+      );
+    }
+  }
   return mapping;
 }
 
