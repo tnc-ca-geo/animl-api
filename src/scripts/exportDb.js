@@ -110,6 +110,22 @@ async function exportDb() {
       await backupCollection(collection, options);
     }
 
+    // only written once every collection exported, so its presence marks a complete backup
+    fs.writeFileSync(
+      path.join(snapshotPath, 'backup-manifest.json'),
+      JSON.stringify(
+        {
+          db,
+          completedAt: new Date().toISOString(),
+          scope: options.collections.length > 0 ? 'partial' : 'full',
+          collections: collectionsToBackup,
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(`\nBackup complete: ${snapshotPath}`);
+
     // TODO: zip results
 
     // TODO: also create BSON backup w/ mongodump?
@@ -117,6 +133,9 @@ async function exportDb() {
 
     process.exit(0);
   } catch (err) {
+    console.error(
+      `\nBACKUP FAILED - ${snapshotPath} is incomplete (no backup-manifest.json) and should not be used.`,
+    );
     throw new InternalServerError(
       'An error occured while backing up the db: ' +
         (err instanceof Error ? err.message : String(err)),

@@ -151,6 +151,8 @@ To export only specific collections, pass a comma-separated `COLLECTIONS` list (
 COLLECTIONS=projects,users npm run export-db-dev
 ```
 
+Each run writes to its own timestamped directory in `backups/`. A `backup-manifest.json` (listing the exported collections and whether the backup was full or partial) is written only after every collection exports successfully, so a directory without one is an incomplete backup.
+
 ### Importing data from a backups
 
 TODO: write and test `importDb.js`
