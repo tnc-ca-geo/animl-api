@@ -145,6 +145,12 @@ npm run export-db-dev   // export dev db
 npm run export-db-prod  // export prod db
 ```
 
+To export only specific collections, pass a comma-separated `COLLECTIONS` list (unknown names are rejected):
+
+```
+COLLECTIONS=projects,users npm run export-db-dev
+```
+
 ### Importing data from a backups
 
 TODO: write and test `importDb.js`

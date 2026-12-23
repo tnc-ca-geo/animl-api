@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import util from 'node:util';
-import { execSync as eS } from 'child_process';
+import { execFile as eF } from 'node:child_process';
 
 import appRoot from 'app-root-path';
 import { DateTime } from 'luxon';
@@ -10,7 +10,7 @@ import { connectToDatabase } from '../../.build/api/db/connect.js';
 import { getConfig } from '../../.build/config/config.js';
 import { backupConfig } from './backupConfig.js';
 
-const execSync = util.promisify(eS);
+const execFile = util.promisify(eF);
 
 async function listCollections(config) {
   let db;
@@ -30,18 +30,25 @@ async function backupCollection(collection, options) {
   try {
     console.log(`\nBacking up ${options.db} -- ${collection}...`);
     const out = `${options.outputPath}/${options.db}--${collection}.json`;
-    const cmd = `mongoexport \
-      --uri ${options.dbUri} \
-      --collection ${collection} \
-      --type json \
-      --out ${out}
-    `;
-    const { stdout, stderr } = await execSync(cmd);
+    const { stdout, stderr } = await execFile(
+      'mongoexport',
+      [`--uri=${options.dbUri}`, `--collection=${collection}`, '--type=json', `--out=${out}`],
+      { maxBuffer: 64 * 1024 * 1024 },
+    );
     console.log('stdout: ', stdout);
     console.log('stderr: ', stderr);
   } catch (err) {
     throw new InternalServerError(err instanceof Error ? err.message : String(err));
   }
+}
+
+// Optional comma-separated list of collections to back up, e.g.
+// COLLECTIONS=projects,users npm run export-db-dev. Defaults to all collections.
+function getRequestedCollections() {
+  return (process.env.COLLECTIONS || '')
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
 }
 
 async function exportDb() {
@@ -61,7 +68,7 @@ async function exportDb() {
     db,
     dbUri: config['/DB/MONGO_DB_URL'].split('?')[0],
     outputPath: snapshotPath,
-    collections: [], // Collections to back up. If empty, all collections will be backed up.
+    collections: getRequestedCollections(),
   };
 
   try {
@@ -73,7 +80,12 @@ async function exportDb() {
     const colCount = collections.length;
     console.log(`${colCount} collections found: ${collections.join(', ')}`);
 
+    const unknown = options.collections.filter((c) => !collections.includes(c));
+    if (unknown.length) {
+      throw new InternalServerError(`Unknown collection(s) for db ${db}: ${unknown.join(', ')}`);
+    }
     const collectionsToBackup = options.collections.length > 0 ? options.collections : collections;
+    console.log(`Backing up ${collectionsToBackup.length} collection(s)...`);
     for (const collection of collectionsToBackup) {
       await backupCollection(collection, options);
     }
@@ -85,7 +97,10 @@ async function exportDb() {
 
     process.exit(0);
   } catch (err) {
-    throw new InternalServerError('An error occured while backing up the db: ', err);
+    throw new InternalServerError(
+      'An error occured while backing up the db: ' +
+        (err instanceof Error ? err.message : String(err)),
+    );
   }
 }
 
