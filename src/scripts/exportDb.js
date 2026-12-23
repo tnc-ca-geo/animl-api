@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import util from 'node:util';
 import { execFile as eF } from 'node:child_process';
@@ -32,7 +33,7 @@ async function backupCollection(collection, options) {
     const out = `${options.outputPath}/${options.db}--${collection}.json`;
     const { stdout, stderr } = await execFile(
       'mongoexport',
-      [`--uri=${options.dbUri}`, `--collection=${collection}`, '--type=json', `--out=${out}`],
+      [...options.connectionArgs, `--collection=${collection}`, '--type=json', `--out=${out}`],
       { maxBuffer: 64 * 1024 * 1024 },
     );
     console.log('stdout: ', redactCredentials(stdout));
@@ -45,6 +46,36 @@ async function backupCollection(collection, options) {
         (details ? `: ${details}` : ''),
     );
   }
+}
+
+// MongoDB Database Tools >= 100.3 can read the URI from a config file, which keeps the
+// credentials out of the process arguments (visible to other local users via `ps`)
+async function supportsConfigFile() {
+  try {
+    const { stdout } = await execFile('mongoexport', ['--help']);
+    return stdout.includes('--config');
+  } catch (err) {
+    return String(err?.stdout ?? '').includes('--config');
+  }
+}
+
+// Returns the mongoexport connection args, plus a cleanup fn for any temp config file
+async function getConnectionArgs(dbUri) {
+  if (!(await supportsConfigFile())) {
+    console.warn(
+      'WARNING: this mongoexport version does not support --config, so the DB URI will be ' +
+        'passed as a process argument. Upgrade to MongoDB Database Tools >= 100.3 to avoid this.',
+    );
+    return { args: [`--uri=${dbUri}`], cleanup: () => {} };
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animl-export-'));
+  const configPath = path.join(tmpDir, 'mongoexport.yaml');
+  // a JSON string is a valid YAML double-quoted scalar
+  fs.writeFileSync(configPath, `uri: ${JSON.stringify(dbUri)}\n`, { mode: 0o600 });
+  return {
+    args: [`--config=${configPath}`],
+    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
+  };
 }
 
 // Strip any user:password from connection strings in mongoexport output
@@ -82,11 +113,13 @@ async function exportDb() {
   if (fs.existsSync(snapshotPath)) {
     throw new InternalServerError(`Backup directory ${snapshotPath} already exists; try again.`);
   }
-  fs.mkdirSync(snapshotPath);
+  // exports contain user & contact details, so keep them owner-only
+  fs.mkdirSync(snapshotPath, { mode: 0o700 });
 
+  const connection = await getConnectionArgs(config['/DB/MONGO_DB_URL'].split('?')[0]);
   const options = {
     db,
-    dbUri: config['/DB/MONGO_DB_URL'].split('?')[0],
+    connectionArgs: connection.args,
     outputPath: snapshotPath,
     collections: requestedCollections,
   };
@@ -110,9 +143,11 @@ async function exportDb() {
       await backupCollection(collection, options);
     }
 
-    // only written once every collection exported, so its presence marks a complete backup
+    // only written once every collection exported, so its presence marks a complete backup.
+    // written to a temp file then renamed so a partial write can't look like a valid manifest
+    const manifestPath = path.join(snapshotPath, 'backup-manifest.json');
     fs.writeFileSync(
-      path.join(snapshotPath, 'backup-manifest.json'),
+      `${manifestPath}.tmp`,
       JSON.stringify(
         {
           db,
@@ -124,14 +159,13 @@ async function exportDb() {
         2,
       ),
     );
+    fs.renameSync(`${manifestPath}.tmp`, manifestPath);
     console.log(`\nBackup complete: ${snapshotPath}`);
 
     // TODO: zip results
 
     // TODO: also create BSON backup w/ mongodump?
     // Not sure what the value would be of having BSON as well as JSON backups
-
-    process.exit(0);
   } catch (err) {
     console.error(
       `\nBACKUP FAILED - ${snapshotPath} is incomplete (no backup-manifest.json) and should not be used.`,
@@ -140,7 +174,10 @@ async function exportDb() {
       'An error occured while backing up the db: ' +
         (err instanceof Error ? err.message : String(err)),
     );
+  } finally {
+    connection.cleanup();
   }
+  process.exit(0);
 }
 
 exportDb();
