@@ -35,20 +35,36 @@ async function backupCollection(collection, options) {
       [`--uri=${options.dbUri}`, `--collection=${collection}`, '--type=json', `--out=${out}`],
       { maxBuffer: 64 * 1024 * 1024 },
     );
-    console.log('stdout: ', stdout);
-    console.log('stderr: ', stderr);
+    console.log('stdout: ', redactCredentials(stdout));
+    console.log('stderr: ', redactCredentials(stderr));
   } catch (err) {
-    throw new InternalServerError(err instanceof Error ? err.message : String(err));
+    // err.message contains the full command line, incl. the credentialed --uri, so don't surface it
+    const details = redactCredentials(err?.stderr || '').trim();
+    throw new InternalServerError(
+      `mongoexport failed for collection ${collection} (exit code ${err?.code ?? 'unknown'})` +
+        (details ? `: ${details}` : ''),
+    );
   }
 }
 
+// Strip any user:password from connection strings in mongoexport output
+function redactCredentials(text) {
+  return String(text ?? '').replace(/(mongodb(?:\+srv)?:\/\/)[^@\s/]+@/g, '$1[REDACTED]@');
+}
+
 // Optional comma-separated list of collections to back up, e.g.
-// COLLECTIONS=projects,users npm run export-db-dev. Defaults to all collections.
+// COLLECTIONS=projects,users npm run export-db-dev. Defaults to all collections when unset.
 function getRequestedCollections() {
-  return (process.env.COLLECTIONS || '')
-    .split(',')
+  if (process.env.COLLECTIONS === undefined) return [];
+  const collections = process.env.COLLECTIONS.split(',')
     .map((c) => c.trim())
     .filter(Boolean);
+  if (!collections.length) {
+    throw new InternalServerError(
+      'COLLECTIONS was set but contains no collection names. Unset it to back up all collections.',
+    );
+  }
+  return collections;
 }
 
 async function exportDb() {
@@ -56,19 +72,23 @@ async function exportDb() {
   const config = await getConfig();
   const stage = process.env.STAGE || 'dev';
   const db = `animl-${stage}`;
-  const dt = DateTime.now().setZone('utc').toFormat("yyyy-LL-dd'T'HHmm'Z'");
+  const requestedCollections = getRequestedCollections();
+  const dt = DateTime.now().setZone('utc').toFormat("yyyy-LL-dd'T'HHmmss'Z'");
   const backupsRoot = path.join(appRoot.path, backupConfig.BACKUP_DIR);
   const snapshotPath = path.join(backupsRoot, db, dt);
 
-  if (!fs.existsSync(snapshotPath)) {
-    fs.mkdirSync(snapshotPath, { recursive: true });
+  // each run gets its own directory so files from different runs never mix
+  fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
+  if (fs.existsSync(snapshotPath)) {
+    throw new InternalServerError(`Backup directory ${snapshotPath} already exists; try again.`);
   }
+  fs.mkdirSync(snapshotPath);
 
   const options = {
     db,
     dbUri: config['/DB/MONGO_DB_URL'].split('?')[0],
     outputPath: snapshotPath,
-    collections: getRequestedCollections(),
+    collections: requestedCollections,
   };
 
   try {

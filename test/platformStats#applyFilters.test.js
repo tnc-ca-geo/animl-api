@@ -26,7 +26,7 @@ const projectMeta = new Map([
     {
       type: 'external',
       stage: 'production',
-      organization: 'TNC',
+      organization: 'The Nature Conservancy',
       country: 'Chile',
       useCases: ['research'],
     },
@@ -36,7 +36,7 @@ const projectMeta = new Map([
     {
       type: 'external',
       stage: 'demo',
-      organization: ' tnc ',
+      organization: ' the  Nature   conservancy ',
       country: 'Chile',
       useCases: ['biosecurity', 'other'],
     },
@@ -85,7 +85,11 @@ tape('applyFilters: omitting useCases skips use-case filtering', (t) => {
 
 tape('applyFilters: counts distinct organizations and countries in the filtered set', (t) => {
   const all = applyFilters(snapshot, projectMeta, null);
-  t.equal(all.platform.totalOrganizations, 2, '"TNC" and " tnc " count once; null ignored');
+  t.equal(
+    all.platform.totalOrganizations,
+    2,
+    'case & whitespace variants count once; null ignored',
+  );
   t.equal(all.platform.totalCountries, 2);
   t.equal(all.platform.totalUsers, 2);
 

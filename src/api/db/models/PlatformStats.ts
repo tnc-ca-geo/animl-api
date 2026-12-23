@@ -59,9 +59,10 @@ async function getProjectMetadataMap(): Promise<Map<string, ProjectMetadata>> {
   );
 }
 
-// Distinct count of non-empty values, ignoring case and surrounding whitespace
+// Distinct count of non-empty values, ignoring case and whitespace differences
 function countDistinct(values: (string | null | undefined)[]): number {
-  return new Set(values.map((v) => v?.trim().toLowerCase()).filter((v) => !!v)).size;
+  return new Set(values.map((v) => v?.replace(/\s+/g, ' ').trim().toLowerCase()).filter((v) => !!v))
+    .size;
 }
 
 function matchesUseCaseFilter(
