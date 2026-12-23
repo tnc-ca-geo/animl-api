@@ -1001,17 +1001,25 @@ export type PageInfoWithCount = IPageInfo & {
 export type PlatformMetrics = {
   __typename?: 'PlatformMetrics';
   totalCameras: Scalars['Int']['output'];
+  /** Distinct countries among the filtered Projects */
+  totalCountries: Scalars['Int']['output'];
   totalImages: Scalars['Int']['output'];
   totalImagesNotReviewed: Scalars['Int']['output'];
   totalImagesReviewed: Scalars['Int']['output'];
+  /** Distinct organizations (case-insensitive) among the filtered Projects */
+  totalOrganizations: Scalars['Int']['output'];
   totalProjects: Scalars['Int']['output'];
   totalUsers: Scalars['Int']['output'];
   totalWirelessCameras: Scalars['Int']['output'];
 };
 
 export type PlatformStatsFilterInput = {
+  /** When filtering by useCases, also include Projects that have no use cases set */
+  includeUnspecifiedUseCases?: InputMaybe<Scalars['Boolean']['input']>;
   stages?: InputMaybe<Array<ProjectStage>>;
   types?: InputMaybe<Array<ProjectType>>;
+  /** Projects match if any of their use cases are listed. Omit to skip use-case filtering. */
+  useCases?: InputMaybe<Array<ProjectUseCase>>;
 };
 
 export type PlatformStatsHistoryInput = {
@@ -1028,6 +1036,8 @@ export type PlatformStatsSnapshot = {
   __typename?: 'PlatformStatsSnapshot';
   _id: Scalars['ID']['output'];
   platform: PlatformMetrics;
+  /** Filtered totals from the preceding snapshot. Only returned by platformStats (latest). */
+  previousPlatform?: Maybe<PlatformMetrics>;
   projects: Array<ProjectMetrics>;
   snapshotDate: Scalars['Date']['output'];
 };
@@ -1097,17 +1107,22 @@ export type ProjectLabelPayload = {
 export type ProjectMetrics = {
   __typename?: 'ProjectMetrics';
   cameraCount: Scalars['Int']['output'];
+  country?: Maybe<Scalars['String']['output']>;
   description?: Maybe<Scalars['String']['output']>;
   imageCount: Scalars['Int']['output'];
   imagesAddedSinceLastSnapshot: Scalars['Int']['output'];
   imagesNotReviewed: Scalars['Int']['output'];
   imagesReviewed: Scalars['Int']['output'];
+  internalDescription?: Maybe<Scalars['String']['output']>;
   location?: Maybe<Location>;
   organization?: Maybe<Scalars['String']['output']>;
+  pointOfContact?: Maybe<PointOfContact>;
   projectId: Scalars['String']['output'];
   projectName: Scalars['String']['output'];
   stage?: Maybe<ProjectStage>;
+  state_province?: Maybe<Scalars['String']['output']>;
   type?: Maybe<ProjectType>;
+  useCases: Array<ProjectUseCase>;
   userCount: Scalars['Int']['output'];
   wirelessCameraCount: Scalars['Int']['output'];
 };

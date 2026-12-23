@@ -11,75 +11,103 @@ interface ProjectMetadata {
   location?: gql.Location | null;
   organization?: string | null;
   description?: string | null;
+  internalDescription?: string | null;
+  pointOfContact?: { name?: string | null; email?: string | null } | null;
+  useCases?: string[] | null;
+  country?: string | null;
+  state_province?: string | null;
 }
 
 /**
- * Fetch a lightweight map of projectId -> { type, stage, organization, description } from the live Project collection.
+ * Fetch a lightweight map of projectId -> current Project metadata from the live Project collection.
+ * Snapshots only store metrics, so descriptive fields always reflect the Project's current state.
  */
 async function getProjectMetadataMap(): Promise<Map<string, ProjectMetadata>> {
   const projects = await Project.find(
     {},
-    { _id: 1, type: 1, stage: 1, location: 1, organization: 1, description: 1 },
+    {
+      _id: 1,
+      type: 1,
+      stage: 1,
+      location: 1,
+      organization: 1,
+      description: 1,
+      internalDescription: 1,
+      pointOfContact: 1,
+      useCases: 1,
+      country: 1,
+      state_province: 1,
+    },
   ).lean();
   console.log(`getProjectMetadataMap: fetched metadata for ${projects.length} projects`);
-  console.log(`getProjectMetadataMap: sample metadata: ${JSON.stringify(projects.slice(0, 5))}`);
   return new Map(
     projects.map((p) => [
       p._id,
       {
         type: p.type,
         stage: p.stage,
-        location: p.location,
+        location: p.location as gql.Location | null | undefined,
         organization: p.organization,
         description: p.description,
+        internalDescription: p.internalDescription,
+        pointOfContact: p.pointOfContact,
+        useCases: p.useCases,
+        country: p.country,
+        state_province: p.state_province,
       },
     ]),
   );
 }
 
+// Distinct count of non-empty values, ignoring case and whitespace differences
+function countDistinct(values: (string | null | undefined)[]): number {
+  return new Set(values.map((v) => v?.replace(/\s+/g, ' ').trim().toLowerCase()).filter((v) => !!v))
+    .size;
+}
+
+function matchesUseCaseFilter(
+  useCases: string[] | null | undefined,
+  filter: gql.PlatformStatsFilterInput,
+): boolean {
+  if (!useCases?.length) return !!filter.includeUnspecifiedUseCases;
+  return useCases.some((uc) => filter.useCases!.includes(uc as gql.ProjectUseCase));
+}
+
 /**
- * Apply type/stage filters to a snapshot's project list and recompute platform totals.
+ * Apply type/stage/use-case filters to a snapshot's project list and recompute platform totals.
  * Returns a new object (does not mutate the original).
  */
-function applyFilters(
+export function applyFilters(
   snapshot: PlatformStatsSchemaType,
   projectMeta: Map<string, ProjectMetadata>,
   filter?: gql.PlatformStatsFilterInput | null,
 ) {
-  // If either filter is an explicitly provided empty array, return empty results
+  // Augment projects with current metadata from live Project docs
+  const augmentedProjects = snapshot.projects.map((p) => {
+    const meta = projectMeta.get(p.projectId);
+    return {
+      ...('toObject' in p ? (p as any).toObject() : p),
+      type: meta?.type ?? null,
+      stage: meta?.stage ?? null,
+      location: meta?.location ?? null,
+      organization: meta?.organization ?? null,
+      description: meta?.description ?? null,
+      internalDescription: meta?.internalDescription ?? null,
+      pointOfContact: meta?.pointOfContact ?? null,
+      useCases: meta?.useCases ?? [],
+      country: meta?.country ?? null,
+      state_province: meta?.state_province ?? null,
+    };
+  });
+
+  let filteredProjects = augmentedProjects;
+  // An explicitly provided empty type/stage list matches nothing
   if (
     (filter?.types && filter.types.length === 0) ||
     (filter?.stages && filter.stages.length === 0)
   ) {
-    return {
-      _id: snapshot._id,
-      snapshotDate: snapshot.snapshotDate,
-      platform: {
-        totalProjects: 0,
-        totalImages: 0,
-        totalImagesReviewed: 0,
-        totalImagesNotReviewed: 0,
-        totalUsers: 0,
-        totalCameras: 0,
-        totalWirelessCameras: 0,
-      },
-      projects: [],
-    };
+    filteredProjects = [];
   }
-
-  // Augment projects with current type/stage from live Project docs
-  // and location metadata
-  const augmentedProjects = snapshot.projects.map((p) => ({
-    ...('toObject' in p ? (p as any).toObject() : p),
-    type: projectMeta.get(p.projectId)?.type ?? null,
-    stage: projectMeta.get(p.projectId)?.stage ?? null,
-    location: projectMeta.get(p.projectId)?.location ?? null,
-    organization: projectMeta.get(p.projectId)?.organization ?? null,
-    description: projectMeta.get(p.projectId)?.description ?? null,
-  }));
-
-  // Apply filters if provided
-  let filteredProjects = augmentedProjects;
   if (filter?.types?.length) {
     filteredProjects = filteredProjects.filter(
       (p) => p.type && filter.types!.includes(p.type as gql.ProjectType),
@@ -89,6 +117,9 @@ function applyFilters(
     filteredProjects = filteredProjects.filter(
       (p) => p.stage && filter.stages!.includes(p.stage as gql.ProjectStage),
     );
+  }
+  if (filter?.useCases) {
+    filteredProjects = filteredProjects.filter((p) => matchesUseCaseFilter(p.useCases, filter));
   }
 
   // Recompute platform totals from filtered project subset
@@ -116,6 +147,8 @@ function applyFilters(
     totalUsers,
     totalCameras: filteredProjects.reduce((sum, p) => sum + p.cameraCount, 0),
     totalWirelessCameras: filteredProjects.reduce((sum, p) => sum + p.wirelessCameraCount, 0),
+    totalOrganizations: countDistinct(filteredProjects.map((p) => p.organization)),
+    totalCountries: countDistinct(filteredProjects.map((p) => p.country)),
   };
 
   return {
@@ -144,15 +177,20 @@ export class PlatformStatsModel {
     }
 
     try {
-      const snapshot = await PlatformStats.findOne().sort({ snapshotDate: -1 }).lean();
+      // fetch the previous snapshot too, so the dashboard can show changes since then
+      const [snapshot, previous] = await PlatformStats.find()
+        .sort({ snapshotDate: -1 })
+        .limit(2)
+        .lean();
       if (!snapshot) return null;
 
       const projectMeta = await getProjectMetadataMap();
-      console.log(`getLatest: fetched project metadata for ${projectMeta.size} projects`);
-      console.log(
-        `getLatest: sample project metadata: ${JSON.stringify(Array.from(projectMeta.entries()).slice(0, 5))}`,
-      );
-      return applyFilters(snapshot, projectMeta, input?.filter);
+      return {
+        ...applyFilters(snapshot, projectMeta, input?.filter),
+        previousPlatform: previous
+          ? applyFilters(previous, projectMeta, input?.filter).platform
+          : null,
+      };
     } catch (err) {
       throw new InternalServerError(err instanceof Error ? err.message : String(err));
     }

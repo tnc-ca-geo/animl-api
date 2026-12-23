@@ -7,6 +7,10 @@ export default /* GraphQL */ `
     totalUsers: Int!
     totalCameras: Int!
     totalWirelessCameras: Int!
+    "Distinct organizations (case-insensitive) among the filtered Projects"
+    totalOrganizations: Int!
+    "Distinct countries among the filtered Projects"
+    totalCountries: Int!
   }
 
   type ProjectMetrics {
@@ -14,6 +18,11 @@ export default /* GraphQL */ `
     projectName: String!
     organization: String
     description: String
+    internalDescription: String
+    pointOfContact: PointOfContact
+    useCases: [ProjectUseCase!]!
+    country: String
+    state_province: String
     location: Location
     imageCount: Int!
     imagesReviewed: Int!
@@ -30,6 +39,8 @@ export default /* GraphQL */ `
     _id: ID!
     snapshotDate: Date!
     platform: PlatformMetrics!
+    "Filtered totals from the preceding snapshot. Only returned by platformStats (latest)."
+    previousPlatform: PlatformMetrics
     projects: [ProjectMetrics!]!
   }
 `;
