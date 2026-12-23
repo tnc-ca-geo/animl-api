@@ -72,10 +72,20 @@ async function getConnectionArgs(dbUri) {
   const configPath = path.join(tmpDir, 'mongoexport.yaml');
   // a JSON string is a valid YAML double-quoted scalar
   fs.writeFileSync(configPath, `uri: ${JSON.stringify(dbUri)}\n`, { mode: 0o600 });
-  return {
-    args: [`--config=${configPath}`],
-    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
-  };
+  const cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
+  // `finally` doesn't run if the script is interrupted, so remove the credentials file
+  // on Ctrl+C / SIGTERM too (an active mongoexport gets the same signal from the terminal)
+  for (const [signal, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ]) {
+    process.once(signal, () => {
+      cleanup();
+      console.error(`\nExport interrupted (${signal}); the backup directory is incomplete.`);
+      process.exit(code);
+    });
+  }
+  return { args: [`--config=${configPath}`], cleanup };
 }
 
 // Strip any user:password from connection strings in mongoexport output
