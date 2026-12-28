@@ -1,6 +1,5 @@
 import stream from 'node:stream/promises';
-import os from 'node:os';
-import { PassThrough, type TransformCallback } from 'node:stream';
+import { PassThrough } from 'node:stream';
 import { Upload } from '@aws-sdk/lib-storage';
 import S3 from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -185,22 +184,10 @@ export class AnnotationsExport {
       const flattenImg = this.flattenImgTransform();
       const columns = this.config.CSV_EXPORT_COLUMNS.concat(this.categories!);
       const createRow = stringify({ header: true, columns });
-      // csv-stringify calls back synchronously, so this times only the stringify work for the row
-      let rowCount = 0;
-      const stringifyRow = createRow._transform.bind(createRow);
-      createRow._transform = (chunk: any, encoding: BufferEncoding, callback: TransformCallback) => {
-        if (rowCount++ % 10000 !== 0) return stringifyRow(chunk, encoding, callback);
-        const label = `${this.documentId} createRow image ${rowCount - 1}`;
-        console.time(label);
-        stringifyRow(chunk, encoding, (...args) => {
-          console.timeEnd(label);
-          callback(...args);
-        });
-      };
+
       const { streamToS3, promise } = this.streamToS3(this.filename);
 
       // log memory usage every 10k images (just for testing)
-      const blockTimer = this.createBlockTimer();
       const logMemoryUsage = transform((data) => {
         const { finished } = logMemoryUsage.state;
         if (finished === 1 || finished % 10000 === 0) {
@@ -210,7 +197,6 @@ export class AnnotationsExport {
             )}`,
           );
         }
-        if (finished % 10000 === 0) blockTimer.start(finished);
         return data;
       });
 
@@ -220,7 +206,6 @@ export class AnnotationsExport {
       // pipe together aggregation cursor, transform and write streams
       console.time(`${this.documentId} stream pipeline`);
       await stream.pipeline(cursor, flattenImg, createRow, logMemoryUsage, streamToS3);
-      blockTimer.end();
       console.timeEnd(`${this.documentId} stream pipeline`);
 
       // wait for upload complete
