@@ -557,6 +557,39 @@ const hwiadsv1: InferenceFunction = async (params) => {
 };
 
 modelInterfaces.set('hwi-adsv1', hwiadsv1);
+
+// SBUSA-ADS-v1: SpeciesNet FXClassifier for US Southwest borderlands wildlife (68 classes)
+const sbusaadsv1: InferenceFunction = async (params) => {
+  const { modelSource, catConfig, image, label, config } = params;
+  const imgBuffer = await _getImage(image, config);
+  const bbox: BBox = label.bbox ? label.bbox : [0, 0, 1, 1];
+  const sbusaBbox: BBox = label.bbox ? _toNziAdsV1Format(label.bbox) : [0, 0, 1, 1];
+  const payload = {
+    image: imgBuffer.toString('base64'),
+    bbox: sbusaBbox,
+  };
+
+  const isBatch = image.batchId;
+
+  try {
+    const smr = new SM.SageMakerRuntimeClient({ region: process.env.REGION });
+    const command = new SM.InvokeEndpointCommand({
+      Body: JSON.stringify(payload),
+      EndpointName: config[`/ML/SBUSA_ADSV1_${isBatch ? 'BATCH' : 'REALTIME'}_ENDPOINT`],
+    });
+
+    const res = await smr.send(command);
+    const body = Buffer.from(res.Body).toString('utf8');
+    const predictions = JSON.parse(body);
+    console.log(`sbusa-adsv1 predictions for image ${image._id}: ${body}`);
+    return _filterClassifierPredictions(predictions, bbox, catConfig, modelSource);
+  } catch (err) {
+    console.log(`sbusa-adsv1 ERROR on image ${image._id}: ${err}`);
+    throw new Error(err as string);
+  }
+};
+
+modelInterfaces.set('sbusa-adsv1', sbusaadsv1);
 modelInterfaces.set('speciesnet-classifier', speciesnet);
 modelInterfaces.set('speciesnet-all', speciesnet);
 
